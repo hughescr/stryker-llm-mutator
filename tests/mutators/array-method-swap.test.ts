@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import babel from '@babel/core';
+import { parseSync as parse, traverse } from '@babel/core';
 import {
     type CallExpression,
     isCallExpression,
@@ -10,10 +10,6 @@ import {
 import { arrayMethodSwapMutator } from '../../src/mutators/array-method-swap';
 import type { NodePath } from '../../src/mutators/types';
 
-const { parse, traverse } = babel as {
-    parse(code: string, opts?: object): unknown;
-    traverse(ast: unknown, v: { enter(path: NodePath): void }): void;
-};
 function mutate(code: string): Node[] {
     const ast = parse(code, {
         configFile: false,
@@ -54,8 +50,11 @@ describe('arrayMethodSwapMutator', () => {
             expect((out[0] as CallExpression).arguments).toHaveLength(count);
         }
     });
-    it('preserves call type arguments', () =>
-        expect((mutate('xs.push<string>(x)')[0] as CallExpression).typeParameters).toBeDefined());
+    it('preserves call type arguments', () => {
+        const call = mutate('xs.push<string>(x)')[0] as CallExpression;
+        const typeArguments = 'typeArguments' in call ? call.typeArguments : call.typeParameters;
+        expect(typeArguments).toMatchObject({ type: 'TSTypeParameterInstantiation' });
+    });
     it('skips zero args, fresh empty arrays, callback methods, computed, and optional calls', () => {
         for (const code of [
             'xs.push()',

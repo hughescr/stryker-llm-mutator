@@ -13,7 +13,7 @@
  *
  * THE EIGHT INVARIANTS (emitted as one JSON object on stdout):
  *   (1) STRUCTURAL — `allMutators` is still `Array.isArray`, NOT `Object.isFrozen`,
- *       and has the built-in count (16). A drift flags a registry reshape.
+ *       and has the expected built-in count for the installed Stryker major.
  *   (2) DEEP-IMPORT PATHS RESOLVE — mutate.js / babel-transformer.js /
  *       mutant-collector.js / parsers/index.js / printers/index.js all import.
  *       The import statements at the top of this file ARE the assertion: a
@@ -158,6 +158,7 @@ async function run() {
     // hoisted array Stryker's in-process instrumenter reads. Reference `===`.
     const require = createRequire(import.meta.url);
     const resolvedPkgJson = require.resolve('@stryker-mutator/instrumenter/package.json');
+    const { version: instrumenterVersion } = require(resolvedPkgJson);
     const resolvedMutatePath = path.join(
         path.dirname(resolvedPkgJson),
         'dist',
@@ -189,6 +190,9 @@ async function run() {
     // is-afternoon fixture, assert NO statementMutantPlacer throw + the mutant +
     // switch. Stryker keys the per-file map by the ABSOLUTE filename, so resolve.
     const absFileName = path.resolve(LLM_FIXTURE_NAME);
+    if (!(await installLlmDirectiveAliasIntoStryker())) {
+        throw new Error('Could not install the directive bookkeeper patch');
+    }
     const replacements = JSON.parse(replacementsJson).map(r => ({ ...r, fileName: absFileName }));
     const { map } = buildLlmMutatorMap(replacements);
     const llmMutators = createLlmMutators(map);
@@ -397,6 +401,7 @@ async function run() {
         frozen,
         isArray,
         builtinCount,
+        instrumenterVersion,
         // (2) BEHAVIORAL deep-import proof: the heuristic pass above pushed onto
         // the array transformBabel reads and our mutant came back — so the array
         // we push (mutate.js) IS the one transformBabel sees (via mutators/index.js).

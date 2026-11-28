@@ -53,14 +53,14 @@ describe('withLlmMutators — heuristics path', () => {
         // The named operator was augment-injected into the live registry.
         expect(countByName('NumberLiteralValue')).toBe(1);
         // Built-ins are preserved (augment, not replace).
-        expect(allMutators.length).toBeGreaterThan(16);
+        expect(allMutators.slice(0, -1)).toEqual(pristine);
     });
 
     it('injects ALL heuristics when llmMutator is absent (default posture)', async () => {
         const clean = await withLlmMutators({ mutate: ['src/**/*.ts'] }, { log: () => {} });
         expect('llmMutator' in clean).toBe(false);
-        // The current P1–P4 catalog (7 operators) plus the 16 built-ins.
-        expect(allMutators.length).toBe(16 + 7);
+        // The current P1–P4 catalog (7 operators) plus this version's built-ins.
+        expect(allMutators).toHaveLength(pristine.length + 7);
         expect(countByName('NumberLiteralValue')).toBe(1);
         expect(countByName('StringMethodArgSwap')).toBe(1);
         expect(countByName('OptionalChainForce')).toBe(0);

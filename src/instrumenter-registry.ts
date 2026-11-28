@@ -56,6 +56,7 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+import type { parseExpression } from '@babel/parser';
 import type { NodeMutator } from './mutators/index';
 
 /**
@@ -93,3 +94,10 @@ export const allMutators: NodeMutator[] = await (async (): Promise<NodeMutator[]
     const mod = (await import(pathToFileURL(mutatePath).href)) as MutateModule;
     return mod.allMutators;
 })();
+
+// The generator consuming replacement nodes belongs to this instrumenter,
+// not to the parser used by our offline proposal pipeline.
+const peerParserPath = createRequire(resolveMutatePath()).resolve('@babel/parser');
+export const { parseExpression: parseInstrumenterExpression } = (await import(
+    pathToFileURL(peerParserPath).href
+)) as { parseExpression: typeof parseExpression };

@@ -7,8 +7,9 @@
  * precomputes a `(absFileName, locKey) → ParsedEntry[]` map; the injected
  * mutators do only a SYNC two-level map lookup inside `mutate(path)` and yield
  * the precomputed replacement node(s). They serve ALL files: each learns the
- * current file from `path.hub.file.opts.filename` (which Stryker wires by
- * traversing the AST wrapped in a babel `File({ filename })`).
+ * current file from Babel's file hub or the directive bookkeeper. The latter
+ * still has the filename when core and the instrumenter load separate copies
+ * of Babel traverse and do not share the file hub.
  *
  * ONE MUTATOR PER NAME (the naming fix). A `NodeMutator` has exactly ONE `name`,
  * Stryker stamps it onto every yielded mutant, and its directive bookkeeper
@@ -36,9 +37,8 @@
  * FRESH NODE PER YIELD (the §3.1 silent-overwrite). Stryker co-locates multiple
  * mutants on one node keyed by the YIELDED node object; yielding the SAME node
  * object for two candidates collapses them. So we RE-PARSE each entry's
- * `replacement` per yield via {@link parseReplacementFragment} (a fresh tree each
- * time), exactly as the worker re-parses per entry. The pre-parsed `entry.node`
- * is used only as the build-time parse check / fallback.
+ * `replacement` per yield using the peer instrumenter's parser. The offline
+ * `entry.node` uses this package's Babel and may have a different AST shape.
  */
 
 import {
@@ -50,6 +50,8 @@ import {
     type Node,
 } from '@babel/types';
 
+import { directiveSourceFile } from '../directive-alias';
+import { parseInstrumenterExpression } from '../instrumenter-registry';
 import { LLM_CATEGORIES, type LlmCategory } from '../pipeline/classify';
 import {
     type BabelLoc,
@@ -57,7 +59,7 @@ import {
     locKeyFromBabelLoc,
     type ParsedEntry,
 } from '../pipeline/llm-map';
-import { parseReplacementFragment } from '../pipeline/parse-fragment';
+import { parseFragmentWith } from '../pipeline/parse-fragment';
 import type { NodeMutator, NodePath } from './types';
 
 /**
@@ -105,13 +107,10 @@ function readLoc(node: Node): BabelLoc | undefined {
  *
  * The hot path bails early (yields nothing) for every node whose file/loc is not
  * targeted, which is the overwhelming majority across a whole-repo instrument:
- *   • no `hub.file.opts.filename` → no-match (degrades cleanly if Stryker stops
- *     wiring the babel `File`);
- *   • file not in the map → no-match;
  *   • `node.loc` absent → no-match;
+ *   • no filename from the hub or the bookkeeper → no-match;
+ *   • file not in the map → no-match;
  *   • loc not in the file's inner map → no-match.
- * So the per-node cost of the 16 category mutators is one `hub` read + one
- * `Map.get` each.
  *
  * @param map The precomputed `(absFileName, locKey) → ParsedEntry[]` table.
  * @param log Optional sink for unplaceable-candidate drop notes.
@@ -153,6 +152,11 @@ function dropNote(fileName: string, log: ((line: string) => void) | undefined): 
     };
 }
 
+/** Fall back to the bookkeeper if Babel's two packages use distinct traverse copies. */
+function sourceFileName(path: NodePath): string | undefined {
+    return path.hub?.file?.opts?.filename ?? directiveSourceFile(path.node);
+}
+
 /**
  * The shared generator body: yield the `category` entries at the live path
  * (the shorthand-object lift first, then the node's own span).
@@ -165,7 +169,7 @@ function* yieldEntries(
     category: LlmCategory,
     log: ((line: string) => void) | undefined,
 ): Iterable<Node> {
-    const fileName = path.hub?.file?.opts?.filename;
+    const fileName = sourceFileName(path);
     if (fileName === undefined) {
         return;
     }
@@ -189,13 +193,10 @@ function* yieldEntries(
         return;
     }
     for (const entry of entries) {
-        // Re-parse per yield so each mutant gets a DISTINCT node identity
-        // (yielding entry.node twice would collapse two candidates in
-        // Stryker's placement map). The map-builder already proved this
-        // string parses, so the re-parse succeeds in practice; the
-        // `entry.node` fallback guards the impossible-in-practice failure
-        // so a built candidate is never silently dropped at mutate time.
-        const replacement = reparse(entry);
+        const replacement = reparse(entry, locKey, drop);
+        if (replacement === undefined) {
+            continue;
+        }
         const reason = placementError(path, replacement);
         if (reason === undefined) {
             yield replacement;
@@ -257,7 +258,10 @@ function* yieldShorthandLifts(
             if (entry.category !== category) {
                 continue;
             }
-            const replacement = reparse(entry);
+            const replacement = reparse(entry, key, drop);
+            if (replacement === undefined) {
+                continue;
+            }
             try {
                 const expanded = objectProperty(
                     property.key,
@@ -322,10 +326,11 @@ function placementError(path: NodePath, replacement: Node): string | undefined {
     return undefined;
 }
 
-/**
- * Re-parse an entry's replacement into a fresh node for distinct identity per
- * yield, falling back to the pre-parsed `entry.node` if a re-parse ever fails.
- */
-function reparse(entry: ParsedEntry): Node {
-    return parseReplacementFragment(entry.replacement) ?? entry.node;
+/** Yield a fresh peer-compatible node; never hand the peer the offline AST. */
+function reparse(entry: ParsedEntry, locKey: string, drop: DropNote): Node | undefined {
+    const node = parseFragmentWith(entry.replacement, parseInstrumenterExpression);
+    if (node === undefined) {
+        drop(entry, locKey, 'Replacement did not parse with the instrumenter’s Babel parser');
+    }
+    return node;
 }

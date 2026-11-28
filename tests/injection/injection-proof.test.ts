@@ -121,16 +121,16 @@ describe('M0 injection proof — HALF 1: registry monkeypatch (in-process, Bun)'
         allMutators.splice(0, allMutators.length, ...pristine);
     });
 
-    it('the registry starts WITHOUT our mutator (sanity: 16 built-ins only)', () => {
+    it('the registry starts without our mutator', () => {
         expect(allMutators.some(m => m.name === 'NumberLiteralValue')).toBe(false);
-        expect(allMutators).toHaveLength(16);
+        expect(allMutators.some(m => m.name === 'ArithmeticOperator')).toBe(true);
     });
 
     it('injectMutators(augment) appends NumberLiteralValue onto the SAME live array', () => {
         const result = injectMutators([numberLiteralValueMutator], { mode: 'augment' });
         expect(result.mode).toBe('augment');
-        expect(result.countBefore).toBe(16);
-        expect(result.countAfter).toBe(17);
+        expect(result.countBefore).toBe(pristine.length);
+        expect(result.countAfter).toBe(pristine.length + 1);
         expect(result.injectedNames).toEqual(['NumberLiteralValue']);
         // The push landed on the very array transformBabel reads by reference.
         expect(allMutators.at(-1)).toBe(numberLiteralValueMutator);
@@ -216,8 +216,8 @@ describe("M0 injection proof — HALF 2: end-to-end via Stryker's instrumenter (
         const res = await runWorker(bundlePath, FIXTURE_SOURCE, FIXTURE_NAME);
 
         // The worker injected via OUR real injectMutators onto the REAL registry.
-        expect(res.before).toBe(16);
-        expect(res.after).toBe(17);
+        expect(res.before).toBe(allMutators.length);
+        expect(res.after).toBe(res.before + 1);
         expect(res.injectedNames).toEqual(['NumberLiteralValue']);
 
         // (a) MANIFEST artifact: our mutator produced the full tasteful set on

@@ -83,10 +83,11 @@ export const stringMethodArgSwapMutator: NodeMutator = {
             return;
         }
 
-        if (!Object.hasOwn(SWAP_TABLE, callee.property.name)) {
+        const method = callee.property.name;
+        const targets = Object.hasOwn(SWAP_TABLE, method) ? SWAP_TABLE[method] : undefined;
+        if (targets === undefined) {
             return;
         }
-        const targets = SWAP_TABLE[callee.property.name]!;
 
         for (const swapName of targets) {
             yield callExpression(

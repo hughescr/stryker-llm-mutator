@@ -12,7 +12,7 @@
  *
  * THE SEAM: Stryker's `DirectiveBookkeeper.prototype.processStrykerDirectives`
  * (`@stryker-mutator/instrumenter/dist/src/transformers/directive-bookkeeper.js`,
- * byte-identical in 9.6.1 and 10.0.0) destructures `{ loc, leadingComments }`
+ * byte-identical in 9.6.1 and 10.1.1) destructures `{ loc, leadingComments }`
  * off the node it is handed, parses each comment `value` with a fixed regex,
  * and books an IgnoreRule / RestoreRule per name — exact-after-lowercase, `all`
  * being the only wildcard. Mutators cannot set `ignoreReason` themselves, and
@@ -42,10 +42,9 @@
  * WHEN THE SEAM IS MISSING (module unresolvable or method absent after a Stryker
  * bump): {@link installLlmDirectiveAliasIntoStryker} logs a LOUD warning and
  * returns `false` — never throws — and the run proceeds. What is lost in that
- * state is only legacy plain-`llm` directive matching (those mutants surface as
- * live instead of Ignored); `Llm<Category>` and `all` directives and the
- * expanded `excludedMutations` keep working natively. The per-version canary
- * fails loudly in CI.
+ * state is legacy plain-`llm` directive matching and file identification when
+ * Babel's traversal does not supply a file hub. The per-version canary fails
+ * loudly in CI.
  *
  * Heuristics-only runs install nothing (see `with-llm-mutators.ts` / `run.ts`).
  */
@@ -145,6 +144,13 @@ export interface DirectiveBookkeeperClass {
 
 /** The once-only install guard, stable across package instances in one process. */
 const INSTALLED = Symbol.for('@hughescr/stryker-llm-mutator/directive-alias');
+const SOURCE_FILES = Symbol.for('@hughescr/stryker-llm-mutator/source-files');
+const shared = globalThis as typeof globalThis & { [SOURCE_FILES]?: WeakMap<object, string> };
+
+/** Filename from the bookkeeper for this exact AST node, if it has visited it. */
+export function directiveSourceFile(node: object): string | undefined {
+    return shared[SOURCE_FILES]?.get(node);
+}
 
 /** Whether a comment is a Stryker directive that mentions `llm` (worth expanding). */
 function mentionsLlm(comment: { value: string }): boolean {
@@ -153,8 +159,8 @@ function mentionsLlm(comment: { value: string }): boolean {
 
 /**
  * Wrap `bookkeeper.prototype.processStrykerDirectives` once so every directive
- * naming a bare `llm` is booked as if it also named every `category`. Pure
- * apart from the prototype write; testable with a fake class.
+ * naming a bare `llm` is booked as if it also named every `category`. Record
+ * the source filename on the side for traversals that lack the Babel file hub.
  *
  * @returns `'installed'` on the first call, `'already-installed'` afterwards.
  */
@@ -168,11 +174,16 @@ export function installLlmDirectiveAlias(
     if (proto[INSTALLED] === true) {
         return 'already-installed';
     }
+    const files = (shared[SOURCE_FILES] ??= new WeakMap());
     const original = proto.processStrykerDirectives;
     proto.processStrykerDirectives = function processStrykerDirectivesWithLlmAlias(
-        this: unknown,
+        this: { originFileName?: string },
         node: DirectiveNode,
     ): void {
+        // Stryker visits each original node here before dispatching its mutators.
+        if (typeof this.originFileName === 'string') {
+            files.set(node, this.originFileName);
+        }
         const comments = node.leadingComments;
         if (comments === undefined || comments === null || !comments.some(mentionsLlm)) {
             original.call(this, node);
@@ -213,7 +224,8 @@ export async function installLlmDirectiveAliasIntoStryker(
         log?.(
             "stryker-llm: WARNING directive alias not installed — plain 'llm' directives will " +
                 'NOT suppress Llm* mutants (Stryker internals moved); write category names ' +
-                `explicitly. (${detail})`,
+                'explicitly. LLM placement also requires a Babel file hub without this patch. ' +
+                `(${detail})`,
         );
     };
     let modulePath: string;

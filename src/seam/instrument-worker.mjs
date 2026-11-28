@@ -50,9 +50,7 @@ import { transformBabel } from '../../node_modules/@stryker-mutator/instrumenter
 import { MutantCollector } from '../../node_modules/@stryker-mutator/instrumenter/dist/src/transformers/mutant-collector.js';
 import { createParser } from '../../node_modules/@stryker-mutator/instrumenter/dist/src/parsers/index.js';
 import { print } from '../../node_modules/@stryker-mutator/instrumenter/dist/src/printers/index.js';
-import babel from '@babel/core';
-
-const { parse } = babel;
+import { parseSync } from '@babel/core';
 
 /** A logger object shaped like the one Stryker's instrumenter expects, but silent. */
 const silentLogger = {
@@ -77,7 +75,8 @@ const silentLogger = {
  * mutators produce replacement nodes.
  */
 function parseFragment(code) {
-    const wrapped = parse(`(${code})`, { configFile: false, babelrc: false });
+    // oxlint-disable-next-line node/no-sync -- Stryker expects a synchronous mutator generator.
+    const wrapped = parseSync(`(${code})`, { configFile: false, babelrc: false });
     return wrapped.program.body[0].expression;
 }
 

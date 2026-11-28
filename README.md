@@ -3,7 +3,7 @@
 
 Extra, more semantically interesting mutants for [Stryker](https://stryker-mutator.io/) — a set of 7 deterministic **heuristic** operators plus an optional **dynamic‑LLM** pre‑pass (default model alias **`haiku`**) — that you wire into your `stryker.conf.mjs` and then run with **stock `stryker run`**. No separate runner.
 
-> **What this is, honestly.** Stryker v9 has **no public "Mutator" plugin kind** — the operator set is hardcoded inside its instrumenter. This package is therefore **not a sanctioned plugin**: it is a **monkeypatch** that pushes custom `NodeMutator`s into the instrumenter's mutable, module‑level `allMutators` array (resolved at runtime against *your* hoisted instrumenter instance), then lets **stock Stryker** do all the rest — sandboxing, perTest coverage, concurrency, checkers, incremental mode, and every reporter. Our mutants show up in your normal Stryker report, tagged by `mutatorName` (bare PascalCase for heuristics, e.g. `NumberLiteralValue`; a category‑qualified `Llm<Category>` name such as `LlmComparison` for dynamic‑LLM — see [LLM mutant categories](#llm-mutant-categories)). It also ships a real `PluginKind.Reporter` plugin (`llm-mutator`) for a survivor + cost view. Use at your own risk — and read [Limitations](#limitations-read-before-adopting) first. Architecture detail lives in [docs/functional-architecture.md](./docs/functional-architecture.md).
+> **What this is, honestly.** Stryker 9 and 10 have **no public "Mutator" plugin kind** — the operator set is hardcoded inside its instrumenter. This package is therefore **not a sanctioned plugin**: it is a **monkeypatch** that pushes custom `NodeMutator`s into the instrumenter's mutable, module‑level `allMutators` array (resolved at runtime against *your* hoisted instrumenter instance), then lets **stock Stryker** do all the rest — sandboxing, perTest coverage, concurrency, checkers, incremental mode, and every reporter. Our mutants show up in your normal Stryker report, tagged by `mutatorName` (bare PascalCase for heuristics, e.g. `NumberLiteralValue`; a category‑qualified `Llm<Category>` name such as `LlmComparison` for dynamic‑LLM — see [LLM mutant categories](#llm-mutant-categories)). It also ships a real `PluginKind.Reporter` plugin (`llm-mutator`) for a survivor + cost view. Use at your own risk — and read [Limitations](#limitations-read-before-adopting) first. Architecture detail lives in [docs/functional-architecture.md](./docs/functional-architecture.md).
 
 Install
 -------
@@ -13,18 +13,17 @@ npm i -D @hughescr/stryker-llm-mutator
 # or: bun add -D @hughescr/stryker-llm-mutator
 ```
 
-**Peer requirement.** Stryker v9 must already be installed in the consuming project — this package injects into **your** instrumenter instance, the same one stock `stryker run` reads:
+**Peer requirement.** Install matching versions of the three Stryker peers in the consuming project. This package injects into **your** instrumenter instance, the same one stock `stryker run` reads:
 
 ```jsonc
-// these are peerDependencies; install/keep them in your project
-"@stryker-mutator/core":        ">=9.6.0 <10",
-"@stryker-mutator/api":         ">=9.6.0 <10",
-"@stryker-mutator/instrumenter":">=9.6.0 <10"
+"@stryker-mutator/core":        ">=9.6.0 <11",
+"@stryker-mutator/api":         ">=9.6.0 <11",
+"@stryker-mutator/instrumenter":">=9.6.0 <11"
 ```
 
-Tested against **Stryker 9.6.1**. The `<10` upper bound is the honest contract: a Stryker major bump may move or freeze the internal `allMutators` array and break the injection — possibly **silently** (a clean run with *none* of our mutants, no error). Run this package's `canary` before bumping Stryker (see [Limitations](#limitations-read-before-adopting)).
+The offline suite and real-instrumenter canary pass on **Stryker 9.6.1 and 10.1.1**. A future Stryker release may move or freeze the internal `allMutators` array and silently prevent injection. Run this package's `canary` against the intended versions before upgrading (see [Limitations](#limitations-read-before-adopting)).
 
-Requires **Node ≥ 20** (Stryker 9's runtime). `withLlmMutators` and the reporter run inside your `stryker run` Node process; they never import `@stryker-mutator/core`.
+Use **Node ≥20** with Stryker 9. Stryker 10.1.1's Babel 8 dependencies require **Node 22.18+ in the 22.x line, or Node ≥24.11**. `withLlmMutators` and the reporter run inside your `stryker run` Node process; they never import `@stryker-mutator/core`.
 
 Configure
 ---------
@@ -214,7 +213,7 @@ Proven end‑to‑end against [isambard](https://github.com/hughescr/) — 249 s
 Limitations (read before adopting)
 ----------------------------------
 
-1. **Version‑coupling to Stryker internals — two monkeypatches.** The injection deep‑imports the instrumenter's internal `allMutators` array (past Stryker's `exports` map), and the legacy‑`llm` directive alias wraps `DirectiveBookkeeper.prototype.processStrykerDirectives` from the same internal tree — both unsupported and fragile across versions. A Stryker upgrade can break either, **possibly silently**: you'd get a clean run with *none* of our mutants, or (for the alias) plain `llm` directives that stop suppressing `Llm*` mutants — the alias installer logs a loud `WARNING` in that case, and `Llm<Category>` / `all` directives keep working natively. Both are guarded by a per‑version smoke test (`bun run canary`, pinned to 9.6.1) — run it before bumping Stryker.
+1. **Version‑coupling to Stryker internals — two monkeypatches.** The injection deep‑imports the instrumenter's internal `allMutators` array (past Stryker's `exports` map), and the legacy‑`llm` directive alias wraps `DirectiveBookkeeper.prototype.processStrykerDirectives` from the same internal tree — both unsupported and fragile across versions. A Stryker upgrade can break either, **possibly silently**: you'd get a clean run with *none* of our mutants, or (for the alias) plain `llm` directives that stop suppressing `Llm*` mutants — the alias installer logs a loud `WARNING` in that case, and `Llm<Category>` / `all` directives keep working natively. The directive patch also supplies the source filename when separate Babel traverse instances cause Stryker's `NodePath` to lack a file hub. Both patches are guarded by `bun run canary` against the installed Stryker version — run it before upgrading.
 2. **The blended score is NOT comparable** to a vanilla Stryker mutation score (it includes our injected mutants). Use the `llm-mutator` reporter's tagged survivor view for the per‑tool signal; never present the blended number as your project's "real" mutation score.
 3. **Equivalent re‑surfacing.** Pre‑existing `// Stryker disable <BuiltInName>` comments do **not** cover our differently‑named mutants (ours are bare PascalCase / `Llm<Category>`), so a span vetted‑and‑disabled for a built‑in can re‑surface as a survivor under our operator — needing human audit. Going forward, `// Stryker disable next-line all`, `// Stryker disable next-line <OurName>` / `Llm<Category>`, or the `llm` wildcard does suppress ours, via Stryker's own bookkeeper (see [LLM mutant categories](#llm-mutant-categories)).
 4. **Cold‑run LLM non‑determinism + real cost.** LLM proposals vary run‑to‑run on cache **misses**, which changes which LLM mutants exist, and dynamic‑LLM makes live, billed API calls. Heuristics are fully deterministic and free. For a deterministic, free CI gate use `dynamicLLM.frozen: true` (or `--frozen`) with a committed/restored `cacheDir`; spend is bounded by `dynamicLLM.budget.maxCostUsd` (default $5, a hard abort).

@@ -1,13 +1,9 @@
 import { describe, expect, it } from 'bun:test';
-import babel from '@babel/core';
+import { parseSync as parse, traverse } from '@babel/core';
 import { type CallExpression, isIdentifier, isMemberExpression, type Node } from '@babel/types';
 import { promiseCombinatorSwapMutator } from '../../src/mutators/promise-combinator-swap';
 import type { NodePath } from '../../src/mutators/types';
 
-const { parse, traverse } = babel as {
-    parse(code: string, opts?: object): unknown;
-    traverse(ast: unknown, v: { enter(path: NodePath): void }): void;
-};
 function mutate(code: string): Node[] {
     const ast = parse(code, {
         sourceType: 'module',
@@ -34,6 +30,14 @@ function method(n: Node) {
     return isMemberExpression(c) && isIdentifier(c.property) ? c.property.name : '';
 }
 describe('promiseCombinatorSwapMutator', () => {
+    it('preserves call type arguments', () => {
+        const call = mutate(
+            'async function f() { await Promise.all<number>(work); }',
+        )[0] as CallExpression;
+        const typeArguments = 'typeArguments' in call ? call.typeArguments : call.typeParameters;
+        expect(typeArguments).toMatchObject({ type: 'TSTypeParameterInstantiation' });
+    });
+
     it('swaps unshadowed, discarded awaited global Promise calls', () =>
         expect(mutate('async function f(){ await Promise.all(xs); }').map(method).sort()).toEqual([
             'allSettled',

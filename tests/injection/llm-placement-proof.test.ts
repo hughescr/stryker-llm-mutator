@@ -157,11 +157,9 @@ describe('LLM placement proof — expression edit replaces an expression node (N
     beforeAll(async () => {
         // Bundle the pure (bun-safe) map builders to an ESM module the Node worker
         // can import past the repo's extensionless TS imports. We bundle a tiny
-        // entrypoint that re-exports `buildLlmMutatorMap` + `createLlmMutator`;
-        // @babel/* stays external (resolved via the project's node_modules), and
-        // those modules use ONLY @babel/parser — no Stryker import — so the bundle
-        // is self-contained and Node-importable. The bundle lives INSIDE the
-        // project root (sibling of node_modules) so its @babel externals resolve.
+        // entrypoint for the map builders, mutators and directive patch. Keep
+        // Babel and the peer instrumenter external and resolve them from the
+        // project root, just like the published bundle.
         const projectRoot = fileURLToPath(new URL('../../', import.meta.url));
         tmpDir = await mkdtemp(path.join(projectRoot, '.tmp-llm-placement-proof-'));
         const entryPath = path.join(tmpDir, 'entry.ts');
@@ -175,7 +173,8 @@ describe('LLM placement proof — expression edit replaces an expression node (N
             entryPath,
             "import { buildLlmMutatorMap } from '../src/pipeline/llm-map';\n" +
                 "import { createLlmMutators, isLlmMutatorName } from '../src/mutators/llm-mutator';\n" +
-                'export const builders = { buildLlmMutatorMap, createLlmMutators, isLlmMutatorName };\n',
+                "import { installLlmDirectiveAliasIntoStryker } from '../src/directive-alias';\n" +
+                'export const builders = { buildLlmMutatorMap, createLlmMutators, isLlmMutatorName, installLlmDirectiveAliasIntoStryker };\n',
         );
         bundlePath = path.join(tmpDir, 'map-builders.mjs');
         const built = await Bun.build({
@@ -228,6 +227,30 @@ describe('LLM placement proof — expression edit replaces an expression node (N
         // Both mutated and original branches present (real placement).
         expect(res.output).toContain('hour > 12');
         expect(res.output).toContain('hour >= 12');
+    });
+
+    it('preserves TypeScript type arguments on a yielded replacement', async () => {
+        const fileName = 'type-arguments.ts';
+        const original = 'choose(value)';
+        const source = `export const result = ${original};\n`;
+        const column = source.indexOf(original);
+        const replacement = 'choose<number>(value)';
+        const res = await runWorker(bundlePath, source, fileName, [
+            {
+                fileName,
+                range: {
+                    start: { line: 0, column },
+                    end: { line: 0, column: column + original.length },
+                },
+                original,
+                replacement,
+                mutatorName: 'llm/type-arguments',
+            },
+        ]);
+        expect(res.threw).toBeUndefined();
+        expect(res.ours.map(mutant => mutant.replacement)).toEqual([replacement]);
+        expect(res.output).toContain(replacement);
+        expect(res.hasSwitch).toBe(true);
     });
 
     /*

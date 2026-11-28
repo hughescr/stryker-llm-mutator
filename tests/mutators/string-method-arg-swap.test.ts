@@ -8,7 +8,7 @@
  */
 
 import { describe, expect, it } from 'bun:test';
-import babel from '@babel/core';
+import { parseSync as parse, traverse } from '@babel/core';
 import {
     type CallExpression,
     type Identifier,
@@ -21,11 +21,6 @@ import {
 
 import { stringMethodArgSwapMutator } from '../../src/mutators/string-method-arg-swap';
 import type { NodePath } from '../../src/mutators/types';
-
-const { parse, traverse } = babel as {
-    parse: (code: string, opts?: object) => unknown;
-    traverse: (ast: unknown, visitor: { enter(path: NodePath): void }) => void;
-};
 
 /** Parse `code` and return the FIRST `NodePath` for which `predicate` is true. */
 function firstPath(code: string, predicate: (path: NodePath) => boolean): NodePath {

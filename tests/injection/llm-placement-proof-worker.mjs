@@ -74,10 +74,17 @@ async function run() {
     // Bun test wraps them in a `builders` object (a bare re-export gets
     // tree-shaken to nothing).
     const { builders } = await import(pathToFileURL(bundlePath).href);
-    const { buildLlmMutatorMap, createLlmMutators, isLlmMutatorName } = builders;
+    const {
+        buildLlmMutatorMap,
+        createLlmMutators,
+        isLlmMutatorName,
+        installLlmDirectiveAliasIntoStryker,
+    } = builders;
+    if (!(await installLlmDirectiveAliasIntoStryker())) {
+        throw new Error('Could not install the directive bookkeeper patch');
+    }
 
-    // Stryker keys the per-file map by the ABSOLUTE filename it threads through
-    // `path.hub.file.opts.filename`. The parser is given the same absolute path.
+    // Use the same absolute filename for the map and the real instrumenter.
     const absFileName = path.resolve(fileName);
     const replacements = JSON.parse(replacementsJson).map(r => ({ ...r, fileName: absFileName }));
 

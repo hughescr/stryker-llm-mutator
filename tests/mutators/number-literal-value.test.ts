@@ -6,24 +6,15 @@
  * `*mutate(path)`. We assert the YIELDED replacement nodes are the right kind
  * (`NumericLiteral`) with the right values, and that non-numeric nodes yield
  * nothing. No network, no Stryker process — pure AST.
- *
- * TYPING NOTE: `@babel/core` ships no typings and `@types/babel__traverse` is
- * not installed, so the `babel` value import is untyped (`any`). We annotate the
- * traverse callback's `path` with our local structural `NodePath` and source the
- * typed node-checking helpers from `@babel/types` (which IS typed).
+ * The test Babel shim describes the structural `NodePath` used by the package.
  */
 
 import { describe, expect, it } from 'bun:test';
-import babel from '@babel/core';
+import { parseSync as parse, traverse } from '@babel/core';
 import { isNumericLiteral, type Node, type NumericLiteral } from '@babel/types';
 
 import { numberLiteralValueMutator } from '../../src/mutators/number-literal-value';
 import type { NodePath } from '../../src/mutators/types';
-
-const { parse, traverse } = babel as {
-    parse: (code: string, opts?: object) => unknown;
-    traverse: (ast: unknown, visitor: { enter(path: NodePath): void }) => void;
-};
 
 /**
  * Parse `code` and return the FIRST `NodePath` for which `predicate` is true.

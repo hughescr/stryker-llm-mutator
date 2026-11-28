@@ -16,7 +16,7 @@
  */
 
 import { describe, expect, it } from 'bun:test';
-import babel from '@babel/core';
+import { parseSync as parse, traverse } from '@babel/core';
 import { isConditionalExpression, type Node } from '@babel/types';
 
 import {
@@ -92,11 +92,6 @@ function mutatorFor(
     }
     return found;
 }
-
-const { parse, traverse } = babel as {
-    parse: (code: string, opts?: object) => unknown;
-    traverse: (ast: unknown, visitor: { enter(path: NodePath): void }) => void;
-};
 
 function pathFor(code: string, predicate: (path: NodePath) => boolean, filename: string): NodePath {
     const ast = parse(code, { configFile: false, babelrc: false });

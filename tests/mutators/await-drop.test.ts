@@ -8,7 +8,7 @@
  */
 
 import { describe, expect, it } from 'bun:test';
-import babel from '@babel/core';
+import { parseSync as parse, traverse } from '@babel/core';
 import {
     type CallExpression,
     type Identifier,
@@ -19,11 +19,6 @@ import {
 
 import { awaitDropMutator } from '../../src/mutators/await-drop';
 import type { NodePath } from '../../src/mutators/types';
-
-const { parse, traverse } = babel as {
-    parse: (code: string, opts?: object) => unknown;
-    traverse: (ast: unknown, visitor: { enter(path: NodePath): void }) => void;
-};
 
 /** Parse `code` (as a module, for top-level await) and return the FIRST matching path. */
 function firstPath(code: string, predicate: (path: NodePath) => boolean): NodePath {

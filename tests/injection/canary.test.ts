@@ -16,7 +16,7 @@
  *
  * THE EIGHT INVARIANTS (functional-architecture §3.4 / spec):
  *   (1) STRUCTURAL: `allMutators` is `Array.isArray`, NOT `Object.isFrozen`, and
- *       has the built-in count 16 — a drift flags a registry reshape.
+ *       has the installed major's expected built-in count.
  *   (2) DEEP-IMPORT PATHS RESOLVE: the five deep `dist/src/...` imports load (the
  *       worker's top-level imports ARE the assertion); and babel-transformer reads
  *       the SAME array we push to (push → transform → see our mutant).
@@ -62,6 +62,7 @@ interface CanaryResponse {
     frozen: boolean;
     isArray: boolean;
     builtinCount: number;
+    instrumenterVersion: string;
     deepImportsOk: boolean;
     resolutionParity: boolean;
     heuristic: { count: number; switches: boolean };
@@ -228,7 +229,8 @@ describe('per-version monkeypatch canary — eight load-bearing invariants (Node
         // (1) STRUCTURAL: mutable, non-frozen array of the expected built-in count.
         expect(res.isArray).toBe(true);
         expect(res.frozen).toBe(false);
-        expect(res.builtinCount).toBe(16);
+        // Stryker 10 adds AssignmentOperator to the 16 operators in Stryker 9.
+        expect(res.builtinCount).toBe(res.instrumenterVersion.startsWith('10.') ? 17 : 16);
 
         // (2) DEEP-IMPORT PATHS: all five resolved (the worker would have failed to
         // spawn otherwise) AND babel-transformer read the SAME array we push to.

@@ -11,15 +11,9 @@
  * dynamic-LLM map-builder and the injected `LLMMutator` parse replacements the
  * SAME way the worker does — no drift between the two.
  *
- * WHY `@babel/parser` (not the worker's `@babel/core`): the worker runs in a
- * Node child process because `@babel/core`'s default-interop trips under Bun
- * (`generate.default` is undefined). The map-builder + `LLMMutator`, by
- * contrast, are PURE modules that must be exercised under `bun test`, so they
- * cannot import `@babel/core`. `@babel/parser`'s `parseExpression` runs cleanly
- * under Bun and — verified for conditional / binary / object / logical / call /
- * TS-cast fragments — yields the SAME expression node the worker's parens-wrap
- * produces. `@babel/parser` is already a direct dependency (it backs `filters.ts`
- * and Stryker's own instrumenter), so the version stays in lockstep.
+ * Proposal analysis uses this package's parser for a stable AST shape. The
+ * injected mutator uses the same options with the peer instrumenter's parser
+ * so the replacement tree matches that instrumenter's Babel generator.
  *
  * EXPRESSION-ONLY (deliberate): a statement-shaped fragment like `return x;`
  * does NOT parse as an expression — `parseExpression('(return x;)')` throws.
@@ -51,8 +45,13 @@ const BABEL_PLUGINS = ['typescript', 'jsx'] as const;
  * map).
  */
 export function parseReplacementFragment(code: string): Node | undefined {
+    return parseFragmentWith(code, parseExpression);
+}
+
+/** Parse with the caller's Babel parser using the same expression grammar. */
+export function parseFragmentWith(code: string, parse: typeof parseExpression): Node | undefined {
     try {
-        return parseExpression(`(${code})`, { plugins: [...BABEL_PLUGINS], errorRecovery: false });
+        return parse(`(${code})`, { plugins: [...BABEL_PLUGINS], errorRecovery: false });
     } catch {
         return undefined;
     }
