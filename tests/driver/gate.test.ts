@@ -6,7 +6,10 @@
  * credentials-present pass-through, and the NotImplementedError stub.
  */
 
-import { describe, expect, it } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import { llmMutatorConfigSchema, type LlmMutatorConfig } from '../../src/config';
 import {
@@ -16,6 +19,7 @@ import {
     MissingCredentialsError,
 } from '../../src/driver/gate';
 import { CostAccumulator, MockProvider, ResponseCache } from '../../src/llm/index';
+import { createProvider } from '../../src/llm/factory';
 import { createBudgetedProvider } from '../../src/pipeline/budgeted-provider';
 import { LLM_MUTATOR_NAMES } from '../../src/mutators/llm-mutator';
 import { proposeCacheIdentity } from '../../src/pipeline/propose';
@@ -129,6 +133,149 @@ describe('assertLlmCredentials', () => {
         const cfg = config({ provider: 'openai-compatible', dynamicLLM: { enabled: true } });
         expect(() => assertLlmCredentials(cfg, { OPENAI_API_KEY: 'sk-local' })).not.toThrow();
     });
+
+    describe('frozen (cache-only) runs need no credentials', () => {
+        const networkProviders = ['anthropic-agent-sdk', 'anthropic-api', 'openai'] as const;
+
+        for (const provider of networkProviders) {
+            it(`does not throw for ${provider} with dynamicLLM.frozen and an empty environment`, () => {
+                const cfg = config({ provider, dynamicLLM: { enabled: true, frozen: true } });
+                expect(() => assertLlmCredentials(cfg, {})).not.toThrow();
+            });
+
+            it(`still throws for ${provider} when dynamicLLM.frozen is explicitly false`, () => {
+                const cfg = config({ provider, dynamicLLM: { enabled: true, frozen: false } });
+                expect(() => assertLlmCredentials(cfg, {})).toThrow(MissingCredentialsError);
+            });
+        }
+
+        it('an explicit frozen argument (the CLI --frozen override) skips the check for an unfrozen config', () => {
+            const cfg = config({
+                provider: 'anthropic-agent-sdk',
+                dynamicLLM: { enabled: true },
+            });
+            expect(() => assertLlmCredentials(cfg, {}, true)).not.toThrow();
+        });
+
+        it('an explicit frozen=false argument overrides a frozen config and checks credentials', () => {
+            const cfg = config({
+                provider: 'anthropic-agent-sdk',
+                dynamicLLM: { enabled: true, frozen: true },
+            });
+            expect(() => assertLlmCredentials(cfg, {}, false)).toThrow(MissingCredentialsError);
+        });
+    });
+});
+
+describe('frozen run with the real provider and NO credentials (offline)', () => {
+    const TOKEN = 'CLAUDE_CODE_OAUTH_TOKEN';
+    const FN = `
+function classify(items, threshold) {
+    let count = 0;
+    for (let i = 0; i < items.length - 1; i++) {
+        if (items[i] > threshold && items[i + 1] <= threshold) {
+            count = count + 1;
+        }
+    }
+    return { count: count, ok: count >= 2 };
+}
+`;
+    const FN_B = FN.replace('function classify(', 'function classifyB(').replace(
+        'count >= 2',
+        'count >= 3',
+    );
+    const twoFiles = (): SourceFileInput[] => [
+        { fileName: '/abs/classify.ts', content: FN },
+        { fileName: '/abs/classify-b.ts', content: FN_B },
+    ];
+    const cached = {
+        candidates: [
+            {
+                original: 'count = count + 1',
+                replacement: 'count = count - 1',
+                mutatorTag: 'dec',
+                rationale: 'r',
+            },
+        ],
+    };
+
+    let savedToken: string | undefined;
+
+    beforeEach(() => {
+        savedToken = process.env[TOKEN];
+        delete process.env[TOKEN];
+    });
+
+    afterEach(() => {
+        if (savedToken === undefined) {
+            delete process.env[TOKEN];
+        } else {
+            process.env[TOKEN] = savedToken;
+        }
+    });
+
+    async function withTempCache<T>(fn: (cache: ResponseCache) => Promise<T>): Promise<T> {
+        const dir = await mkdtemp(join(tmpdir(), 'stryker-llm-frozen-'));
+        try {
+            return await fn(new ResponseCache(dir));
+        } finally {
+            await rm(dir, { recursive: true, force: true });
+        }
+    }
+
+    it('passes the credential check, serves cache hits, yields no mutant for a miss, and never reaches the SDK', async () => {
+        await withTempCache(async cache => {
+            const cfg = config({
+                provider: 'anthropic-agent-sdk',
+                model: 'haiku',
+                dynamicLLM: { enabled: true, frozen: true },
+            });
+            expect(process.env[TOKEN]).toBeUndefined();
+            expect(() => assertLlmCredentials(cfg)).not.toThrow();
+
+            // Seed the EXACT entry the pre-pass would read for `classify`; `classifyB`
+            // stays uncached. The REAL provider is constructed, so any call that
+            // escaped the frozen wrapper would hit resolveAuthEnv and throw (no token).
+            const { targets } = buildProposeTargets(twoFiles(), cfg);
+            const a = targets.find(t => t.fileName === '/abs/classify.ts')!;
+            const { cacheKey, meta } = proposeCacheIdentity(
+                a,
+                cfg.model,
+                cfg.dynamicLLM.budget.maxCandidatesPerFile,
+            );
+            await cache.set(cacheKey, { value: cached, costUsd: 0.02, model: 'haiku', meta });
+
+            const cost = new CostAccumulator();
+            const provider = createBudgetedProvider(createProvider(cfg), {
+                cache,
+                cost,
+                maxCostUsd: 0,
+                maxLlmCallsPerRun: 0,
+                defaultModel: cfg.model,
+                cacheOnly: true,
+            });
+
+            const result = await buildLlmMutator(cfg, {
+                provider,
+                costAccumulator: cost,
+                files: twoFiles(),
+                cwd: '/abs',
+                cache,
+                frozen: true,
+            });
+            // HIT: the cached function's mutant is served; MISS: classifyB yields none.
+            expect([...result.map.keys()]).toEqual(['/abs/classify.ts']);
+            expect(result.costSnapshot.totalUsd).toBe(0);
+
+            // A miss that does reach the frozen wrapper returns no candidates, no throw.
+            const miss = await provider.generate<{ candidates: unknown[] }>({
+                prompt: 'never cached',
+                schema: {},
+            });
+            expect(miss.value).toEqual({ candidates: [] });
+            expect(miss.costUsd).toBe(0);
+        });
+    });
 });
 
 describe('buildLlmMutator (M3 orchestrator, offline)', () => {
@@ -149,9 +296,6 @@ function classify(items, threshold) {
     }
 
     async function withTempCache<T>(fn: (cache: ResponseCache) => Promise<T>): Promise<T> {
-        const { mkdtemp, rm } = await import('node:fs/promises');
-        const { tmpdir } = await import('node:os');
-        const { join } = await import('node:path');
         const dir = await mkdtemp(join(tmpdir(), 'stryker-llm-gate-'));
         try {
             return await fn(new ResponseCache(dir));

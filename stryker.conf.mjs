@@ -26,6 +26,9 @@ const config = {
         // The config-reader tests read .json/.mjs config fixtures at runtime; without
         // these in the sandbox the dry run fails before any mutant executes.
         '!tests/**/fixtures/**',
+        // tests/scripts/** and tests/injection/** import scripts/migrate-*.ts (which only
+        // import src/ and node:*); without them the dry run fails on "Cannot find module".
+        '!scripts/**/*.ts',
         '!bunfig.toml',
         '!tsconfig.json',
         '!*.mjs',

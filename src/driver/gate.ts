@@ -155,15 +155,22 @@ const NETWORK_PROVIDERS = new Set<LlmMutatorConfig['provider']>([
  *     `Authorization: Bearer <OPENAI_API_KEY>` when a key happens to be present,
  *     but its absence is NOT a credential error here.
  *   • `mock` (or dynamicLLM disabled) → no-op.
+ *   • a FROZEN (cache-only) run → no-op for every provider: the frozen budgeted
+ *     provider never calls the inner provider (a cache miss yields no mutant), so
+ *     no credential is ever read.
  *
  * @param cfg The parsed config.
  * @param env The ambient environment (defaults to `process.env`); injectable.
+ * @param frozen Whether the run is frozen. Defaults to `cfg.dynamicLLM.frozen`; the
+ *   CLI passes its effective value so a `--frozen` flag (which overrides the config)
+ *   is honoured too.
  */
 export function assertLlmCredentials(
     cfg: LlmMutatorConfig,
     env: Record<string, string | undefined> = process.env,
+    frozen: boolean = cfg.dynamicLLM.frozen,
 ): void {
-    if (!cfg.dynamicLLM.enabled) {
+    if (!cfg.dynamicLLM.enabled || frozen) {
         return;
     }
     const { provider } = cfg;

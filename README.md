@@ -152,7 +152,7 @@ Authentication
 --------------
 
 - **Heuristics** need **nothing** — no credentials, no network, $0.
-- **Dynamic‑LLM** needs a provider with credentials. The currently‑implemented provider is `anthropic-agent-sdk` (the Anthropic Agent SDK subscription path), authenticated with **`CLAUDE_CODE_OAUTH_TOKEN`** — this is what the live proof below used. The raw per‑user API‑key provider (`anthropic-api`, reading `ANTHROPIC_API_KEY`) and OpenAI providers are **planned but not yet wired** — selecting them today throws a clear `NotImplementedError`. The credential check runs **before** any network call: `dynamicLLM` enabled with a network provider but missing credentials throws and exits non‑zero (no silent fallback to heuristics).
+- **Dynamic‑LLM** needs a provider with credentials. The currently‑implemented provider is `anthropic-agent-sdk` (the Anthropic Agent SDK subscription path), authenticated with **`CLAUDE_CODE_OAUTH_TOKEN`** — this is what the live proof below used. The raw per‑user API‑key provider (`anthropic-api`, reading `ANTHROPIC_API_KEY`) and OpenAI providers are **planned but not yet wired** — selecting them today throws a clear `NotImplementedError`. The credential check runs **before** any network call: an unfrozen `dynamicLLM` run with a network provider but missing credentials throws and exits non‑zero (no silent fallback to heuristics). A **frozen** run (`dynamicLLM.frozen: true`, or the CLI's `--frozen`) never calls the provider, so it skips the check and needs **no credentials**: a cache hit replays the cached mutants and a cache miss yields no mutant.
 
 Switches and knobs
 ------------------
@@ -165,7 +165,7 @@ Everything lives under `llmMutator`. Both switches default such that an empty `l
 | `heuristics.operators` | `[]` | `[]` = all 7 (P1–P4); else an allow‑list of operator names. |
 | `heuristics.skipUncovered` | `true` | Deprioritize zero‑coverage spans where a coverage signal exists. |
 | `dynamicLLM.enabled` | `false` | The targeted LLM pre‑pass + the injected `Llm<Category>` mutators. Costs money + needs credentials. |
-| `dynamicLLM.frozen` | `false` | Cache‑only deterministic re‑score (a cache miss yields no mutant, no network) — the CI gate. |
+| `dynamicLLM.frozen` | `false` | Cache‑only deterministic re‑score (a cache miss yields no mutant, no network, and **no credentials are needed**) — the CI gate. |
 | `dynamicLLM.budget.maxCostUsd` | `5` | **Hard** dollar abort, checked between calls. |
 | `dynamicLLM.parallelBatches` | `1` | Number of Haiku requests issued concurrently per wave; >1 speeds cold runs (see caveats). |
 | `provider` | `anthropic-agent-sdk` | LLM provider (only `anthropic-agent-sdk` + `mock` implemented today). |

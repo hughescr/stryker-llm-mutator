@@ -126,20 +126,22 @@ export async function runLlmMutation(
     let costSnapshot = { totalUsd: 0, calls: 0 };
     let llmMap: LlmMutatorMap | undefined;
     if (plan.gate.runDynamicLLM) {
-        assertLlmCredentials(config);
+        // FROZEN-SET / CI-gating mode: `--frozen` (CLI) overrides config
+        // `dynamicLLM.frozen`. When effective, the budgeted provider runs
+        // CACHE-ONLY — a cache MISS yields no mutant (no network), so the run is a
+        // deterministic, free re-score of the already-cached LLM proposals
+        // (functional-architecture §3.4 / §7). When `--frozen` is absent the config
+        // value stands (so a config `frozen: true` still takes effect). A frozen run
+        // never calls the provider, so it needs no credentials: the check below is
+        // given the EFFECTIVE value (the config alone would miss the CLI override).
+        const frozen = opts.frozen ?? config.dynamicLLM.frozen;
+        assertLlmCredentials(config, process.env, frozen);
         // Construct the provider, wrap it with cache + cost + budget enforcement,
         // read the mutate-glob sources, and run the async pre-pass → precomputed
         // map → the 17 injected LLM mutators (the seam invariant: all LLM work is
         // the pre-pass; the injected mutators are synchronous).
         const cost = new CostAccumulator();
         const cache = new ResponseCache(resolve(plan.projectDir, config.cacheDir));
-        // FROZEN-SET / CI-gating mode: `--frozen` (CLI) overrides config
-        // `dynamicLLM.frozen`. When effective, the budgeted provider runs
-        // CACHE-ONLY — a cache MISS yields no mutant (no network), so the run is a
-        // deterministic, free re-score of the already-cached LLM proposals
-        // (functional-architecture §3.4 / §7). When `--frozen` is absent the config
-        // value stands (so a config `frozen: true` still takes effect).
-        const frozen = opts.frozen ?? config.dynamicLLM.frozen;
         const provider = createBudgetedProvider(createProvider(config), {
             cache,
             cost,

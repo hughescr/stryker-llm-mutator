@@ -14,6 +14,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { MissingCredentialsError } from '../src/driver/gate';
 import { withLlmMutators } from '../src/with-llm-mutators';
 import { allMutators } from '../src/instrumenter-registry';
 import { LLM_MUTATOR_NAMES } from '../src/mutators/llm-mutator';
@@ -195,5 +196,47 @@ describe('withLlmMutators — dynamicLLM path (offline: mock provider, empty pro
         expect(clean.excludedMutations).toEqual(['StringLiteral']);
         const none = await withLlmMutators(dynamic(), { log: () => {}, projectDir });
         expect('excludedMutations' in none).toBe(false);
+    });
+
+    describe('credentials (anthropic-agent-sdk, empty project, no CLAUDE_CODE_OAUTH_TOKEN)', () => {
+        const TOKEN = 'CLAUDE_CODE_OAUTH_TOKEN';
+        let savedToken: string | undefined;
+
+        beforeEach(() => {
+            savedToken = process.env[TOKEN];
+            delete process.env[TOKEN];
+        });
+
+        afterEach(() => {
+            if (savedToken === undefined) {
+                delete process.env[TOKEN];
+            } else {
+                process.env[TOKEN] = savedToken;
+            }
+        });
+
+        const sdk = (frozen: boolean): Record<string, unknown> =>
+            dynamic({
+                llmMutator: {
+                    provider: 'anthropic-agent-sdk',
+                    heuristics: { enabled: false },
+                    dynamicLLM: { enabled: true, frozen },
+                    cacheDir: '.cache',
+                },
+            });
+
+        it('a frozen run needs no credentials: it injects the 17 mutators without a token', async () => {
+            const lines: string[] = [];
+            await withLlmMutators(sdk(true), { log: line => lines.push(line), projectDir });
+            expect(allMutators.length).toBe(pristine.length + LLM_MUTATOR_NAMES.length);
+            expect(lines.some(l => l.includes('frozen-set mode (cache-only)'))).toBe(true);
+        });
+
+        it('an unfrozen run still fails fast with MissingCredentialsError before injecting anything', async () => {
+            await expect(
+                withLlmMutators(sdk(false), { log: () => {}, projectDir }),
+            ).rejects.toThrow(MissingCredentialsError);
+            expect(allMutators.length).toBe(pristine.length);
+        });
     });
 });
