@@ -87,6 +87,8 @@ function harness(
         config?: Record<string, unknown>;
         configFilePath?: string;
         excludedMutations?: readonly string[];
+        /** The target config file's own `mutate` value, as `readTargetConfig` would surface it. */
+        mutate?: readonly string[];
         results?: MutantResult[];
         built?: BuildLlmMutatorResult;
         overrides?: Partial<RunDeps>;
@@ -121,6 +123,7 @@ function harness(
                 ...(over.excludedMutations === undefined
                     ? {}
                     : { excludedMutations: over.excludedMutations }),
+                ...(over.mutate === undefined ? {} : { mutate: over.mutate }),
             });
         },
         runDynamicPrePass: input => {
@@ -243,8 +246,29 @@ describe('executeRun — dry run', () => {
         expect(h.calls.prePass[0]?.frozen).toBe(expected);
     });
 
-    it('with no --mutate the pre-pass gets no mutate override', async () => {
+    it('with no --mutate and no config mutate the pre-pass gets no mutate (the default set)', async () => {
         const h = harness({ config: DYNAMIC });
+        await executeRun(options(), h.log, h.deps);
+        expect(h.calls.prePass[0]?.mutate).toBeUndefined();
+    });
+
+    it("with no --mutate the pre-pass gets the target config's own mutate, and Stryker still gets no override", async () => {
+        const h = harness({ config: DYNAMIC, mutate: ['lib/**/*.ts', '!lib/x.ts'] });
+        const { plan } = await executeRun(options({ live: true }), h.log, h.deps);
+        expect(h.calls.prePass[0]?.mutate).toStrictEqual(['lib/**/*.ts', '!lib/x.ts']);
+        expect('mutate' in plan.strykerOptions).toBe(false);
+        expect('mutate' in (h.calls.stryker[0] as object)).toBe(false);
+    });
+
+    it('the --mutate flag beats the config mutate for both the pre-pass and Stryker', async () => {
+        const h = harness({ config: DYNAMIC, mutate: ['lib/**/*.ts'] });
+        await executeRun(options({ live: true, mutate: ['src/a.ts'] }), h.log, h.deps);
+        expect(h.calls.prePass[0]?.mutate).toStrictEqual(['src/a.ts']);
+        expect((h.calls.stryker[0] as { mutate?: string[] }).mutate).toStrictEqual(['src/a.ts']);
+    });
+
+    it('an empty config mutate means the default set for the pre-pass', async () => {
+        const h = harness({ config: DYNAMIC, mutate: [] });
         await executeRun(options(), h.log, h.deps);
         expect(h.calls.prePass[0]?.mutate).toBeUndefined();
     });

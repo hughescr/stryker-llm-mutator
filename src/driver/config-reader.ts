@@ -17,8 +17,9 @@
  *
  * Because `.strict()` is on the `llmMutator` object and we parse ONLY that
  * sub-object (never the whole `StrykerOptions`), unknown top-level Stryker keys
- * are irrelevant here. ONE other top-level key is surfaced verbatim, never
- * interpreted: `excludedMutations`. Stryker matches it case-sensitively by exact
+ * are irrelevant here. TWO other top-level keys are surfaced verbatim, never
+ * interpreted: `mutate` (so the pre-pass reads the files Stryker will mutate) and
+ * `excludedMutations`. Stryker matches it case-sensitively by exact
  * mutator name inside the instrumenter, so the plugin must expand a bare `llm`
  * entry to the `Llm<Category>` names BEFORE Stryker sees it (`plan.ts`).
  *
@@ -81,6 +82,21 @@ export interface ReadTargetConfigResult {
      * any other shape, or no config file). `plan.ts` decides what to do with it.
      */
     excludedMutations?: readonly string[];
+    /**
+     * The target's own `mutate` globs, verbatim, when the config file carries an
+     * array of strings under that key (an empty array included — `plan.ts` treats
+     * it as absent); omitted otherwise (absent key, any other shape, or no config
+     * file). The dynamic-LLM pre-pass reads the same files Stryker will mutate, so
+     * `plan.ts` resolves this against the `--mutate` flag.
+     */
+    mutate?: readonly string[];
+}
+
+/** The value as a list of strings when it is exactly that, else `undefined`. */
+function stringList(value: unknown): string[] | undefined {
+    return Array.isArray(value) && value.every(item => typeof item === 'string')
+        ? (value as string[])
+        : undefined;
 }
 
 /**
@@ -174,14 +190,12 @@ export async function readTargetConfig(
     const rawOptions = await loadRawOptions(configFilePath);
     const llmMutatorRaw = rawOptions.llmMutator ?? {};
     const config = llmMutatorConfigSchema.parse(llmMutatorRaw);
-    const excluded = rawOptions.excludedMutations;
-    const excludedMutations =
-        Array.isArray(excluded) && excluded.every(name => typeof name === 'string')
-            ? (excluded as string[])
-            : undefined;
+    const excludedMutations = stringList(rawOptions.excludedMutations);
+    const mutate = stringList(rawOptions.mutate);
     return {
         config,
         configFilePath,
         ...(excludedMutations === undefined ? {} : { excludedMutations }),
+        ...(mutate === undefined ? {} : { mutate }),
     };
 }

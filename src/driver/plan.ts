@@ -74,6 +74,31 @@ export interface RunPlan {
     mode: InjectionMode;
     /** The partial Stryker options assembled from the flags + resolved config file. */
     strykerOptions: PartialStrykerOptions;
+    /**
+     * The `mutate` globs the dynamic-LLM pre-pass reads: the files Stryker will
+     * mutate. Unlike `strykerOptions.mutate` (the flag only, so Stryker applies the
+     * config file itself), this folds in the target config's own `mutate`. See
+     * {@link resolvePrePassMutate}.
+     */
+    prePassMutate: readonly string[] | undefined;
+}
+
+/**
+ * The `mutate` globs the pre-pass must read so it covers the files Stryker will
+ * mutate: the `--mutate` flag if non-empty, else the target config's own `mutate`
+ * if non-empty, else `undefined` (the reader's default set). PURE.
+ *
+ * @param flagMutate The `--mutate` globs (empty when the flag is absent).
+ * @param configMutate The target config file's `mutate` (from `readTargetConfig`).
+ */
+export function resolvePrePassMutate(
+    flagMutate: readonly string[],
+    configMutate: readonly string[] | undefined,
+): readonly string[] | undefined {
+    if (flagMutate.length > 0) {
+        return flagMutate;
+    }
+    return configMutate !== undefined && configMutate.length > 0 ? configMutate : undefined;
 }
 
 /**
@@ -121,12 +146,16 @@ function buildStrykerOptions(
  * @param targetExcludedMutations The target config's own `excludedMutations`
  *   list (from `readTargetConfig`), or `undefined` when it has none. A bare
  *   `llm` in it is expanded to every `Llm<Category>` on a dynamic-LLM run.
+ * @param targetMutate The target config's own `mutate` list (from
+ *   `readTargetConfig`), or `undefined` when it has none; it feeds
+ *   {@link RunPlan.prePassMutate} only — Stryker reads the file's value itself.
  */
 export function buildRunPlan(
     opts: RunOptions,
     config: LlmMutatorConfig,
     configFilePath: string | undefined,
     targetExcludedMutations?: readonly string[],
+    targetMutate?: readonly string[],
 ): RunPlan {
     const gate = gateSwitches(config);
     const selection = selectHeuristicMutators(config.heuristics);
@@ -160,5 +189,6 @@ export function buildRunPlan(
         injectedMutators,
         mode,
         strykerOptions: buildStrykerOptions(opts, configFilePath, gate, targetExcludedMutations),
+        prePassMutate: resolvePrePassMutate(opts.mutate, targetMutate),
     };
 }

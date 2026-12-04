@@ -96,3 +96,81 @@ describe('readMutateSources', () => {
         expect(fromEmpty.map(f => path.basename(f.fileName)).sort()).toEqual(['a.ts', 'b.ts']);
     });
 });
+
+describe('readMutateSources — directories Stryker never reads', () => {
+    let root = '';
+
+    // Stryker's project reader always ignores these by NAME at any depth (case-insensitive),
+    // even when a `mutate` glob would otherwise match them.
+    const IGNORED_FILES = [
+        'node_modules/pkg/index.ts',
+        'src/node_modules/pkg/index.ts',
+        'src/.git/hook.ts',
+        'src/.next/page.ts',
+        'src/.nuxt/page.ts',
+        'src/.svelte-kit/page.ts',
+        'src/Node_Modules/pkg/index.ts',
+        'src/gen.tsbuildinfo',
+    ];
+
+    beforeAll(async () => {
+        root = await mkdtemp(path.join(tmpdir(), 'read-sources-ignored-'));
+        await Promise.all(
+            [
+                'src/keep.ts',
+                'src/nested/keep.ts',
+                'src/lookalike/my_node_modules/a.ts',
+                'src/lookalike/x.tsbuildinfo.ts',
+                ...IGNORED_FILES,
+            ].map(async rel => {
+                await mkdir(path.dirname(path.join(root, rel)), { recursive: true });
+                await writeFile(path.join(root, rel), 'export const x = 1;\n', 'utf8');
+            }),
+        );
+    });
+
+    afterAll(async () => {
+        await rm(root, { recursive: true, force: true });
+    });
+
+    const rel = (files: readonly { fileName: string }[]): string[] =>
+        files.map(f => path.relative(root, f.fileName)).sort();
+
+    it('skips them for a broad glob', async () => {
+        const files = await readMutateSources(root, ['**/*.ts']);
+        expect(rel(files)).toEqual([
+            'src/keep.ts',
+            'src/lookalike/my_node_modules/a.ts',
+            'src/lookalike/x.tsbuildinfo.ts',
+            'src/nested/keep.ts',
+        ]);
+    });
+
+    it('skips them even when the pattern names the ignored path explicitly', async () => {
+        const files = await readMutateSources(root, [
+            'src/**/*.ts',
+            'src/node_modules/pkg/index.ts',
+            'src/.git/*.ts',
+            'src/.next/*.ts',
+            'src/.nuxt/*.ts',
+            'src/.svelte-kit/*.ts',
+            'node_modules/**/*.ts',
+            'src/Node_Modules/**/*.ts',
+            'src/*.tsbuildinfo',
+        ]);
+        expect(rel(files)).toEqual([
+            'src/keep.ts',
+            'src/lookalike/my_node_modules/a.ts',
+            'src/lookalike/x.tsbuildinfo.ts',
+            'src/nested/keep.ts',
+        ]);
+    });
+
+    it('does not ignore a name that merely contains an ignored name', async () => {
+        const files = await readMutateSources(root, ['src/lookalike/**/*.ts']);
+        expect(rel(files)).toEqual([
+            'src/lookalike/my_node_modules/a.ts',
+            'src/lookalike/x.tsbuildinfo.ts',
+        ]);
+    });
+});

@@ -26,6 +26,7 @@ function plan(over: Partial<RunPlan> = {}): RunPlan {
         injectedMutators: [{ name: 'AwaitDrop' }, { name: 'NumberLiteralValue' }] as NodeMutator[],
         mode: 'augment',
         strykerOptions: {},
+        prePassMutate: undefined,
         ...over,
     };
 }

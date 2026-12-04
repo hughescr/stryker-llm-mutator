@@ -27,6 +27,31 @@ export const DEFAULT_MUTATE_PATTERNS: readonly string[] = ['src/**/*.ts'];
 /** Stryker's `mutate` negation marker (a leading `!`). */
 const NEGATION_PREFIX = '!';
 
+/**
+ * Directory/file NAMES Stryker's project reader never reads, at any depth and
+ * case-insensitively (its `ALWAYS_IGNORE` minus `/stryker.log`), whatever the
+ * `mutate` globs say. The temp dir, report files and the config's `ignorePatterns`
+ * are NOT replicated here.
+ */
+const ALWAYS_IGNORED_NAMES: ReadonlySet<string> = new Set([
+    'node_modules',
+    '.git',
+    '.next',
+    '.nuxt',
+    '.svelte-kit',
+]);
+
+/** Stryker's `*.tsbuildinfo` always-ignore rule (a file-name suffix). */
+const TSBUILDINFO_SUFFIX = '.tsbuildinfo';
+
+/** True when any segment of the root-relative path is one Stryker always ignores. */
+function isAlwaysIgnored(relativePath: string): boolean {
+    return relativePath.split(/[\\/]/).some(segment => {
+        const name = segment.toLowerCase();
+        return ALWAYS_IGNORED_NAMES.has(name) || name.endsWith(TSBUILDINFO_SUFFIX);
+    });
+}
+
 /** Stryker's mutation-range suffix: `:10-20` or `:10:4-20:8` (see its `MUTATION_RANGE_REGEX`). */
 const RANGE_SUFFIX = /:\d+(?::\d+)?-\d+(?::\d+)?$/;
 
@@ -41,7 +66,9 @@ const RANGE_SUFFIX = /:\d+(?::\d+)?-\d+(?::\d+)?$/;
  * order: a plain pattern adds the files it matches; a `!`-negated pattern removes
  * the files it matches from what was selected so far (a later plain pattern can
  * add them back); and a mutation-range suffix (`src/a.ts:10-20`,
- * `src/a.ts:10:4-20:8`) is stripped, so the WHOLE file is read. An absent/empty
+ * `src/a.ts:10:4-20:8`) is stripped, so the WHOLE file is read. Files under the
+ * directories Stryker always ignores (`node_modules`, `.git`, …) are never read,
+ * even when a glob names them. An absent/empty
  * `patterns` falls back to {@link DEFAULT_MUTATE_PATTERNS}.
  *
  * @param projectDir The project root the globs and absolute fileNames resolve against.
@@ -62,6 +89,9 @@ export async function readMutateSources(
         const pattern = raw.slice(negated ? NEGATION_PREFIX.length : 0).replace(RANGE_SUFFIX, '');
         // oxlint-disable-next-line no-await-in-loop -- patterns apply in order (a negation removes what earlier ones added), so the scans are sequential; the volume is small.
         for await (const match of glob(pattern, { cwd: root })) {
+            if (isAlwaysIgnored(match)) {
+                continue;
+            }
             // Node yields cwd-relative paths; resolve to the absolute fileName.
             const absolute = resolve(root, match);
             if (negated) {

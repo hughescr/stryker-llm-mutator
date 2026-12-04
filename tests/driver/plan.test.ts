@@ -10,7 +10,7 @@ import { describe, expect, it } from 'bun:test';
 
 import { llmMutatorConfigSchema, type LlmMutatorConfig } from '../../src/config';
 import type { RunOptions } from '../../src/driver/cli-args';
-import { buildRunPlan } from '../../src/driver/plan';
+import { buildRunPlan, resolvePrePassMutate } from '../../src/driver/plan';
 import { heuristicMutators } from '../../src/mutators/index';
 import { LLM_CATEGORIES } from '../../src/pipeline/classify';
 
@@ -183,6 +183,67 @@ describe('buildRunPlan — Stryker options mapping', () => {
     it('omits mutate when the --mutate list is empty', () => {
         const plan = buildRunPlan(options({ mutate: [] }), config(), undefined);
         expect(plan.strykerOptions.mutate).toBeUndefined();
+    });
+});
+
+describe('resolvePrePassMutate — the files the pre-pass reads are the files Stryker mutates', () => {
+    it('the --mutate flag wins over the config mutate', () => {
+        expect(resolvePrePassMutate(['src/a.ts'], ['lib/**/*.ts'])).toStrictEqual(['src/a.ts']);
+    });
+
+    it('a one-element flag still wins (length boundary)', () => {
+        expect(resolvePrePassMutate(['x'], undefined)).toStrictEqual(['x']);
+    });
+
+    it('with no flag, the config mutate is used', () => {
+        expect(resolvePrePassMutate([], ['lib/**/*.ts', '!lib/x.ts'])).toStrictEqual([
+            'lib/**/*.ts',
+            '!lib/x.ts',
+        ]);
+    });
+
+    it('a one-element config mutate is used (length boundary)', () => {
+        expect(resolvePrePassMutate([], ['lib/a.ts'])).toStrictEqual(['lib/a.ts']);
+    });
+
+    it('with no flag and no config mutate, it is undefined (the reader default)', () => {
+        expect(resolvePrePassMutate([], undefined)).toBeUndefined();
+    });
+
+    it('an empty config mutate counts as absent', () => {
+        expect(resolvePrePassMutate([], [])).toBeUndefined();
+    });
+});
+
+describe('buildRunPlan — prePassMutate', () => {
+    it('is the --mutate flag when given, and strykerOptions.mutate is the flag too', () => {
+        const plan = buildRunPlan(
+            options({ mutate: ['src/a.ts'] }),
+            config(),
+            undefined,
+            undefined,
+            ['lib/**/*.ts'],
+        );
+        expect(plan.prePassMutate).toStrictEqual(['src/a.ts']);
+        expect(plan.strykerOptions.mutate).toStrictEqual(['src/a.ts']);
+    });
+
+    it("is the config's own mutate when there is no flag, while strykerOptions omits the key", () => {
+        const plan = buildRunPlan(options(), config(), undefined, undefined, ['lib/**/*.ts']);
+        expect(plan.prePassMutate).toStrictEqual(['lib/**/*.ts']);
+        expect('mutate' in plan.strykerOptions).toBe(false);
+    });
+
+    it('is undefined with neither a flag nor a config mutate', () => {
+        const plan = buildRunPlan(options(), config(), undefined);
+        expect(plan.prePassMutate).toBeUndefined();
+        expect(plan.strykerOptions).toStrictEqual({});
+    });
+
+    it('is undefined for an empty config mutate', () => {
+        expect(buildRunPlan(options(), config(), undefined, undefined, []).prePassMutate).toBe(
+            undefined,
+        );
     });
 });
 

@@ -100,22 +100,80 @@ describe('readTargetConfig — override', () => {
     });
 });
 
-describe('readTargetConfig — excludedMutations surfaced (Finding 1)', () => {
-    /** Write a temp project with the given config file, run `fn`, clean up. */
-    async function withProject<T>(
-        fileName: string,
-        content: string,
-        fn: (projectDir: string) => Promise<T>,
-    ): Promise<T> {
-        const projectDir = await mkdtemp(path.join(tmpdir(), 'stryker-llm-excluded-'));
-        try {
-            await writeFile(path.join(projectDir, fileName), content, 'utf8');
-            return await fn(projectDir);
-        } finally {
-            await rm(projectDir, { recursive: true, force: true });
-        }
+/** Write a temp project with the given config file, run `fn`, clean up. */
+async function withProject<T>(
+    fileName: string,
+    content: string,
+    fn: (projectDir: string) => Promise<T>,
+): Promise<T> {
+    const projectDir = await mkdtemp(path.join(tmpdir(), 'stryker-llm-config-'));
+    try {
+        await writeFile(path.join(projectDir, fileName), content, 'utf8');
+        return await fn(projectDir);
+    } finally {
+        await rm(projectDir, { recursive: true, force: true });
     }
+}
 
+describe('readTargetConfig — mutate surfaced (the pre-pass reads what Stryker mutates)', () => {
+    it("returns the config's own mutate array verbatim from a .json config", async () => {
+        await withProject(
+            'stryker.config.json',
+            JSON.stringify({ mutate: ['lib/**/*.ts', '!lib/x.ts'] }),
+            async projectDir => {
+                expect((await readTargetConfig(projectDir)).mutate).toEqual([
+                    'lib/**/*.ts',
+                    '!lib/x.ts',
+                ]);
+            },
+        );
+    });
+
+    it('returns it from a .mjs default export too', async () => {
+        await withProject(
+            'stryker.config.mjs',
+            "export default { mutate: ['app/**/*.ts'] };\n",
+            async projectDir => {
+                expect((await readTargetConfig(projectDir)).mutate).toEqual(['app/**/*.ts']);
+            },
+        );
+    });
+
+    it('returns an empty array as-is (the plan decides it means the default)', async () => {
+        await withProject(
+            'stryker.config.json',
+            JSON.stringify({ mutate: [] }),
+            async projectDir => {
+                expect((await readTargetConfig(projectDir)).mutate).toEqual([]);
+            },
+        );
+    });
+
+    it('omits the key when absent, not an array of strings, or there is no config file', async () => {
+        await withProject('stryker.config.json', JSON.stringify({}), async projectDir => {
+            const result = await readTargetConfig(projectDir);
+            expect(result.mutate).toBeUndefined();
+            expect('mutate' in result).toBe(false);
+        });
+        await withProject(
+            'stryker.config.json',
+            JSON.stringify({ mutate: 'src/**/*.ts' }),
+            async projectDir => {
+                expect('mutate' in (await readTargetConfig(projectDir))).toBe(false);
+            },
+        );
+        await withProject(
+            'stryker.config.json',
+            JSON.stringify({ mutate: ['src/**/*.ts', 3] }),
+            async projectDir => {
+                expect('mutate' in (await readTargetConfig(projectDir))).toBe(false);
+            },
+        );
+        expect('mutate' in (await readTargetConfig(dir('empty-dir')))).toBe(false);
+    });
+});
+
+describe('readTargetConfig — excludedMutations surfaced (Finding 1)', () => {
     it('returns the list verbatim from a PLAIN stryker.config.json (no withLlmMutators)', async () => {
         await withProject(
             'stryker.config.json',
