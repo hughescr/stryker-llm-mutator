@@ -420,7 +420,10 @@ function classifyList(slot: Slot): LlmCategory {
     if (LIST_SLOTS.has(slot.key)) {
         return 'LlmArgument';
     }
-    if (slot.key === 'quasis' || slot.key === 'expressions') {
+    // A template's `expressions` never reports alone: `quasis` is always one longer and is
+    // compared first. `expressions` is also a SequenceExpression's list: not a string, so it
+    // falls through to `LlmOther`.
+    if (slot.key === 'quasis') {
         return 'LlmString';
     }
     if (slot.key === 'body' || slot.key === 'declarations') {

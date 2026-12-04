@@ -351,8 +351,17 @@ const TABLE: Row[] = [
     // Types with no KEY_ORDER entry compare every kept key, sorted: `quasi` precedes `tag`.
     ['(a, b)', '(a, c)', 'LlmIdentifier'],
     ['a`x`', 'b`y`', 'LlmString'],
-    // `expressions` is also the list key of a SequenceExpression.
-    ['(a, b)', '(a, b, c)', 'LlmString'],
+    // `expressions` is also the list key of a SequenceExpression: no string is involved, so a
+    // comma list changing length is the fallback. A template's `expressions` cannot change length
+    // alone (`quasis` is always one longer and is compared first), so `quasis` names those.
+    ['(a, b)', '(a, b, c)', 'LlmOther'],
+    ['(a, b, c)', '(a, b)', 'LlmOther'],
+    ['`${a}`', '`${a}${b}`', 'LlmString'],
+    ['`${a}${b}`', '`${a}`', 'LlmString'],
+    // Lists outside the argument-like slots do not report a reorder as a list divergence: the
+    // swapped elements are the first difference, here a swapped identifier.
+    ['(a, b)', '(b, a)', 'LlmIdentifier'],
+    ['`${a}${b}`', '`${b}${a}`', 'LlmIdentifier'],
     // A null child against a node, and wrappers no rule maps.
     ['() => { return; }', '() => { return 1; }', 'LlmNumber'],
     ['() => { return 1; }', '() => { return; }', 'LlmNumber'],
