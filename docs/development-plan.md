@@ -166,9 +166,9 @@ silently dropping mutants:
 - `createParser` — `dist/src/parsers/index.js`
 - `print` — `dist/src/printers/index.js`
 
-`@babel/core`, `@babel/parser`, and `@stryker-mutator/instrumenter` are declared
-as **direct** dependencies (pinned, the instrumenter to 9.6.1 matching the api
-pin) so this coupling never depends on a transitive hoist.
+`@babel/parser` is a direct dependency, `@babel/core` a dev dependency, and
+`@stryker-mutator/instrumenter` a peer dependency (`>=9.6.0 <11`) plus a dev
+dependency, so this coupling never depends on a transitive hoist.
 
 ## 4. Architecture
 

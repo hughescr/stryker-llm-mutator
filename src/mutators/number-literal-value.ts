@@ -15,15 +15,15 @@
  * (e.g. `boolean-literal-mutator.js`, `string-literal-mutator.js`):
  *   1. Use Babel's node factories for replacements. Stryker's built-ins reach
  *      them as `babel.types.*`; we import the same factory directly from
- *      `@babel/types` (`numericLiteral`) because `@babel/core` ships no typings
+ *      `@babel/types` (`valueToNode`) because `@babel/core` ships no typings
  *      and `@types/babel__core` is not installed — `@babel/types` IS fully
- *      typed, and `babel.types.numericLiteral === require('@babel/types').numericLiteral`,
+ *      typed, and `babel.types.valueToNode === require('@babel/types').valueToNode`,
  *      so this is the identical factory, just type-safe.
  *   2. Export an object literal with a `name` and a `*mutate(path)` generator.
  *   3. Guard on the Babel `path` type predicate, read the node, and `yield`
- *      freshly-CONSTRUCTED replacement nodes via the `numericLiteral` factory.
+ *      freshly-CONSTRUCTED replacement nodes via the `valueToNode` factory.
  * A numeric literal's value is a primitive, so — exactly like the boolean and
- * string mutators — we build new nodes with `numericLiteral(n)` rather than
+ * string mutators — we build new nodes with `valueToNode(n)` rather than
  * `deepCloneNode`-ing the original (cloning is only needed when mutating a
  * complex node in place, as the arithmetic-operator mutator does).
  *
@@ -44,7 +44,7 @@
  * a distinct `BigIntLiteral` node and are deliberately NOT matched here.
  */
 
-import { numericLiteral } from '@babel/types';
+import { valueToNode } from '@babel/types';
 
 import type { NodeMutator } from './types';
 
@@ -64,13 +64,16 @@ export const numberLiteralValueMutator: NodeMutator = {
         const { value } = path.node;
 
         // Off-by-one boundaries: always distinct from the original value.
-        yield numericLiteral(value + 1);
-        yield numericLiteral(value - 1);
+        // `valueToNode`, not `numericLiteral`: Babel 8's `numericLiteral` builder
+        // rejects negative and non-finite values, so `0 - 1` must become the
+        // unary `-1` (and an overflowed `Infinity` the binary `1 / 0`).
+        yield valueToNode(value + 1);
+        yield valueToNode(value - 1);
 
         // "Constant is load-bearing" probe. Skip when the original is already 0
         // (the replacement would equal the original — a dead, unkillable mutant).
         if (value !== 0) {
-            yield numericLiteral(0);
+            yield valueToNode(0);
         }
     },
 };

@@ -34,8 +34,7 @@ describe('promiseCombinatorSwapMutator', () => {
         const call = mutate(
             'async function f() { await Promise.all<number>(work); }',
         )[0] as CallExpression;
-        const typeArguments = 'typeArguments' in call ? call.typeArguments : call.typeParameters;
-        expect(typeArguments).toMatchObject({ type: 'TSTypeParameterInstantiation' });
+        expect(call.typeArguments).toMatchObject({ type: 'TSTypeParameterInstantiation' });
     });
 
     it('swaps unshadowed, discarded awaited global Promise calls', () =>

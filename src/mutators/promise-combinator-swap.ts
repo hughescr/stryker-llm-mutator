@@ -31,10 +31,8 @@ export const promiseCombinatorSwapMutator: NodeMutator = {
         const { callee } = node;
         const awaitPath = path.parentPath;
         if (
-            node.optional === true ||
             !isMemberExpression(callee) ||
             callee.computed ||
-            callee.optional === true ||
             !isIdentifier(callee.object, { name: 'Promise' }) ||
             !isIdentifier(callee.property) ||
             !Object.hasOwn(SWAP_TABLE, callee.property.name) ||

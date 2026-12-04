@@ -52,8 +52,7 @@ describe('arrayMethodSwapMutator', () => {
     });
     it('preserves call type arguments', () => {
         const call = mutate('xs.push<string>(x)')[0] as CallExpression;
-        const typeArguments = 'typeArguments' in call ? call.typeArguments : call.typeParameters;
-        expect(typeArguments).toMatchObject({ type: 'TSTypeParameterInstantiation' });
+        expect(call.typeArguments).toMatchObject({ type: 'TSTypeParameterInstantiation' });
     });
     it('skips zero args, fresh empty arrays, callback methods, computed, and optional calls', () => {
         for (const code of [

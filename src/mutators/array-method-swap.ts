@@ -21,11 +21,9 @@ export const arrayMethodSwapMutator: NodeMutator = {
         const { node } = path;
         const { callee } = node;
         if (
-            node.optional === true ||
             node.arguments.length === 0 ||
             !isMemberExpression(callee) ||
             callee.computed ||
-            callee.optional === true ||
             !isIdentifier(callee.property) ||
             !Object.hasOwn(SWAP_TABLE, callee.property.name) ||
             (isArrayExpression(callee.object) && callee.object.elements.length === 0)

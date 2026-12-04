@@ -1,6 +1,6 @@
 # oxlint coverage of the `@hughescr` ESLint ruleset
 
-This project uses **full oxlint** (`oxlint@1.71.0`) as its only linter — no ESLint.
+This project uses **full oxlint** (`oxlint@1.96.0`) as its only linter — no ESLint.
 Historically the `@hughescr` projects linted with `@hughescr/eslint-config-default`,
 which composes ~14 ESLint plugins plus two custom `@hughescr` plugins. oxlint is a
 Rust linter that is **not type-aware inside custom JS plugins**, so an exact 1:1
@@ -11,7 +11,7 @@ group to one of:
 - **ported** — reimplemented as an oxlint custom JS plugin in `oxlint-plugins/`.
 - **LOST** — no oxlint equivalent; cannot be ported. Documented, not silently dropped.
 
-> Verified against `oxlint@1.71.0` by extracting the registered rule list from the
+> Verified against `oxlint@1.96.0` by extracting the registered rule list from the
 > native binding and by running the config against fixtures. Rules that oxlint
 > rejects as unknown were removed from `.oxlintrc.json` (oxlint hard-errors on
 > unknown rule names, so the config is self-validating).
@@ -74,7 +74,7 @@ does **not** expose type info to the custom JS plugins, so the three
 ## Formatting (oxfmt)
 
 The `@stylistic/*` formatting rules above are **LOST** as *lint* rules, but the
-formatting itself is recovered by **oxfmt** (`oxfmt@0.56.0`, oxc's
+formatting itself is recovered by **oxfmt** (`oxfmt@0.81.0`, oxc's
 Prettier-compatible formatter), configured in `.oxfmtrc.json` and run via the
 `format` / `format:check` scripts (scoped to JS/TS only — JSON, markdown and
 lockfiles are intentionally excluded, since they were never part of the

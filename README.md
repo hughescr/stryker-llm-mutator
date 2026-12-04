@@ -23,7 +23,7 @@ npm i -D @hughescr/stryker-llm-mutator
 
 The offline suite and real-instrumenter canary pass on **Stryker 9.6.1 and 10.1.1**. A future Stryker release may move or freeze the internal `allMutators` array and silently prevent injection. Run this package's `canary` against the intended versions before upgrading (see [Limitations](#limitations-read-before-adopting)).
 
-Use **Node ≥20** with Stryker 9. Stryker 10.1.1's Babel 8 dependencies require **Node 22.18+ in the 22.x line, or Node ≥24.11**. `withLlmMutators` and the reporter run inside your `stryker run` Node process; they never import `@stryker-mutator/core`.
+Use **Node 22.18+ in the 22.x line, or Node ≥24.11** with either Stryker version: this package's own `@babel/parser` and `@babel/types` 8 require it (as do Stryker 10's Babel 8 dependencies). `withLlmMutators` and the reporter run inside your `stryker run` Node process; they never import `@stryker-mutator/core`.
 
 Configure
 ---------

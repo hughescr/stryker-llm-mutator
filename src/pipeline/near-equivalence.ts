@@ -113,6 +113,11 @@ function canonicalize(value: unknown): unknown {
     if (Array.isArray(value)) {
         return value.map(canonicalize);
     }
+    if (typeof value === 'bigint') {
+        // `JSON.stringify` cannot encode a bigint, and Babel 8 stores
+        // `BigIntLiteral.value` (and `extra.rawValue`) as one.
+        return { bigint: value.toString(10) };
+    }
     if (value === null || typeof value !== 'object') {
         return value;
     }

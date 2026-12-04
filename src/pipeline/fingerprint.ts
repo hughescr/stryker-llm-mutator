@@ -215,12 +215,16 @@ function childKeepsRaw(type: unknown, key: string, keepRaw: boolean): boolean {
  * need to parse it back) — just a deterministic string to hash.
  *
  * Two value normalizations: a `BigIntLiteral.value` is rewritten to its
- * canonical decimal digits (Babel keeps the source spelling — `0x10` — minus
+ * canonical decimal digits (Babel 7 keeps the source spelling — `0x10` — minus
  * separators, so `0x10n` and `16n` would otherwise differ); and
  * `TemplateElement.value.raw` is kept only under a TAGGED template (`keepRaw`),
  * dropped everywhere else so an untagged template's escape spelling is ignored.
  */
 function canonicalize(value: unknown, keepRaw = false): string {
+    if (typeof value === 'bigint') {
+        // JSON cannot encode a bigint (Babel 8 stores BigIntLiteral values as one).
+        return `${value.toString(10)}n`;
+    }
     if (value === null || typeof value !== 'object') {
         return JSON.stringify(value) ?? 'null';
     }
@@ -244,8 +248,8 @@ function canonicalize(value: unknown, keepRaw = false): string {
 
 /**
  * The canonical decimal digits of a `BigIntLiteral.value`. Babel 7 stores the
- * source spelling minus numeric separators as a string (`"0x10"`; Babel 8 will
- * store a `bigint`) and the parser has already validated the literal, so
+ * source spelling minus numeric separators as a string (`"0x10"`; Babel 8
+ * stores a `bigint`) and the parser has already validated the literal, so
  * `BigInt()` — which accepts every JS integer prefix — always converts it.
  */
 function canonicalBigInt(value: unknown): string {

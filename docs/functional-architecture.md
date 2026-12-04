@@ -854,8 +854,9 @@ load-bearing proof.
     monkeypatch canary" step. The detailed proofs (`injection-proof`,
     `llm-placement-proof`, `llm-directive-proof`, `incremental-migration-proof`)
     remain for regression depth.
-    (Open-question #5: Stryker is pinned to
-    exactly 9.6.1; the workflow carries a commented matrix stub to widen the range.)
+    (Open-question #5: the supported range is the `>=9.6.0 <11` peer range; CI
+    tests the installed Stryker 10.x, and the workflow carries a commented matrix
+    stub to test the range's other versions.)
   - **Cold-run non-determinism documented + frozen-set mode shipped** (§3.4). The
     config gains `dynamicLLM.frozen` and the CLI gains `--frozen`; the budgeted
     provider gains a `cacheOnly` path that, on a cache MISS, records a `$0` call and
@@ -917,9 +918,9 @@ These are genuine decisions, not implementation details:
    cost. Confirm: accept the monkeypatch coupling guarded by the smoke test, and
    keep the out-of-band path (§3.5) only as a documented contingency?
 
-5. **Supported Stryker version range.** Pin to exactly `9.6.1`, or a tested range
-   (e.g. `^9.6`)? The smoke test must pass for every version in the declared
-   range; wider ranges mean more CI matrix and more silent-break surface.
+5. **Supported Stryker version range.** Declared as the peer range `>=9.6.0 <11`
+   (tested on 9.6.1 and 10.1.1). The smoke test must pass for every version in the
+   declared range; wider ranges mean more CI matrix and more silent-break surface.
 
 6. **CI reproducibility posture.** Cold LLM runs are non-deterministic (no
    temperature control via the Agent SDK). For a CI gate, accept warm-cache-only /

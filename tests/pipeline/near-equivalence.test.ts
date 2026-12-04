@@ -42,11 +42,23 @@ describe('isNearEquivalent — DROPS (conservative true)', () => {
     it('a no-op TS "satisfies" expression unwraps to its operand', () => {
         expect(isNearEquivalent('x', 'x satisfies number')).toBe(true);
     });
+
+    it('identical BigInt literals compare without serializing the bigint value', () => {
+        expect(isNearEquivalent('10n+a', '10n + a')).toBe(true);
+    });
 });
 
 describe('isNearEquivalent — KEEPS (must not false-drop)', () => {
     it('a hex-vs-decimal literal-format change is KEPT (0x10 vs 16)', () => {
         expect(isNearEquivalent('0x10', '16')).toBe(false);
+    });
+
+    it('a BigInt value change is KEPT (10n vs 11n)', () => {
+        expect(isNearEquivalent('10n', '11n')).toBe(false);
+    });
+
+    it('a BigInt literal-format change is KEPT (0x10n vs 16n)', () => {
+        expect(isNearEquivalent('0x10n', '16n')).toBe(false);
     });
 
     it('an exponential-vs-plain literal change is KEPT (1e3 vs 1000)', () => {

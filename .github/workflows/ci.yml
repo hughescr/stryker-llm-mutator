@@ -34,10 +34,10 @@ jobs:
   gates:
     name: gates
     runs-on: ubuntu-latest
-    # Stryker is pinned to exactly 9.6.1 today, so a single config is enough. To
-    # widen to a tested range per open-question #5, uncomment the matrix and pin
-    # @stryker-mutator/* to ${{ matrix.stryker }} in an install step — the canary
-    # must pass for EVERY version in the declared range.
+    # CI tests the Stryker 10.x the lockfile installs, so a single config is
+    # enough. To test the rest of the declared peer range per open-question #5,
+    # uncomment the matrix and install @stryker-mutator/* at ${{ matrix.stryker }}
+    # in a step — the canary must pass for EVERY version in the declared range.
     # strategy:
     #   matrix:
     #     stryker: ['9.6.1']

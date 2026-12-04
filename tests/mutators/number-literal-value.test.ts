@@ -11,7 +11,13 @@
 
 import { describe, expect, it } from 'bun:test';
 import { parseSync as parse, traverse } from '@babel/core';
-import { isNumericLiteral, type Node, type NumericLiteral } from '@babel/types';
+import {
+    isBinaryExpression,
+    isNumericLiteral,
+    isUnaryExpression,
+    type Node,
+    type NumericLiteral,
+} from '@babel/types';
 
 import { numberLiteralValueMutator } from '../../src/mutators/number-literal-value';
 import type { NodePath } from '../../src/mutators/types';
@@ -38,12 +44,20 @@ function firstPath(code: string, predicate: (path: NodePath) => boolean): NodePa
     return found;
 }
 
-/** Collect the values of all yielded `NumericLiteral` replacement nodes. */
+/**
+ * Collect the values of all yielded replacement nodes: a `NumericLiteral`, or
+ * the unary minus over one that Babel 8 requires for a negative value.
+ */
 function mutatedValues(path: NodePath): number[] {
     const out: number[] = [];
     for (const node of numberLiteralValueMutator.mutate(path) as Iterable<Node>) {
-        expect(isNumericLiteral(node)).toBe(true);
-        out.push((node as NumericLiteral).value);
+        if (isUnaryExpression(node, { operator: '-' })) {
+            expect(isNumericLiteral(node.argument)).toBe(true);
+            out.push(-(node.argument as NumericLiteral).value);
+        } else {
+            expect(isNumericLiteral(node)).toBe(true);
+            out.push((node as NumericLiteral).value);
+        }
     }
     return out;
 }
@@ -82,6 +96,20 @@ describe('numberLiteralValueMutator', () => {
         const path = firstPath('const x = 0;', p => p.isNumericLiteral());
         // Only n+1 and n-1; the `0` variant would equal the original.
         expect(mutatedValues(path)).toEqual([1, -1]);
+    });
+
+    it('builds a negative replacement as a unary minus over a positive literal', () => {
+        const path = firstPath('const x = 0;', p => p.isNumericLiteral());
+        const [, minusOne] = [...numberLiteralValueMutator.mutate(path)] as Node[];
+        expect(isUnaryExpression(minusOne, { operator: '-' })).toBe(true);
+    });
+
+    it('builds an overflowed (non-finite) replacement as a division instead of throwing', () => {
+        const path = firstPath('const x = 1e999;', p => p.isNumericLiteral());
+        const [plusOne, minusOne, zero] = [...numberLiteralValueMutator.mutate(path)] as Node[];
+        expect(isBinaryExpression(plusOne, { operator: '/' })).toBe(true);
+        expect(isBinaryExpression(minusOne, { operator: '/' })).toBe(true);
+        expect(isNumericLiteral(zero, { value: 0 })).toBe(true);
     });
 
     it('yields nothing for a string literal', () => {

@@ -33,8 +33,7 @@ describe('callArgumentTweakMutator', () => {
         expect(names(mutate('x.slice(start,end)')[0]!)).toEqual(['end', 'start']));
     it('preserves call type arguments', () => {
         const call = mutate('x.slice<number>(start,end)')[0] as CallExpression;
-        const typeArguments = 'typeArguments' in call ? call.typeArguments : call.typeParameters;
-        expect(typeArguments).toMatchObject({ type: 'TSTypeParameterInstantiation' });
+        expect(call.typeArguments).toMatchObject({ type: 'TSTypeParameterInstantiation' });
     });
     it('skips equal, spread, wrong-arity, arbitrary, computed, optional, and direct literal calls', () => {
         for (const code of [

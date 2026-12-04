@@ -31,10 +31,6 @@ const config: KnipConfig = {
         // array) instead. There is no @stryker-mutator/bun-runner dependency.
         '@stryker-mutator/bun-runner',
     ],
-    ignoreUnresolved: [
-        // Provided by @types/bun; referenced as a `types` entry in tsconfig.json.
-        'bun-types',
-    ],
     bun: true,
 };
 
