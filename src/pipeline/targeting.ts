@@ -204,6 +204,16 @@ interface FunctionScore {
 /** A set of source-offset ranges covered by a `// Stryker disable` comment. */
 type DisabledRanges = Array<{ start: number; end: number }>;
 
+/**
+ * The slice of a `@babel/parser` comment the directive scan reads. The parser
+ * always sets `start`/`end` (the babel types merely allow `null`).
+ */
+interface SourceComment {
+    value: string;
+    start: number;
+    end: number;
+}
+
 /** Walk a function subtree, accumulating the risk/richness signals. */
 function scoreFunction(fnNode: AnyNode, disabled: DisabledRanges): FunctionScore {
     const score: FunctionScore = {
@@ -231,9 +241,7 @@ function scoreFunction(fnNode: AnyNode, disabled: DisabledRanges): FunctionScore
         }
 
         const nextDepth = NESTING_TYPES.has(type) ? depth + 1 : depth;
-        if (nextDepth > score.maxDepth) {
-            score.maxDepth = nextDepth;
-        }
+        score.maxDepth = Math.max(score.maxDepth, nextDepth);
 
         scoreNodeKind(node, score);
 
@@ -244,7 +252,7 @@ function scoreFunction(fnNode: AnyNode, disabled: DisabledRanges): FunctionScore
         // Don't descend into NESTED functions — each function is its own batch
         // unit (but the OUTER walk visits them separately via the top traversal).
         for (const child of childNodes(node)) {
-            if (FUNCTION_TYPES.has(child.type) && child !== fnNode) {
+            if (FUNCTION_TYPES.has(child.type)) {
                 continue;
             }
             walk(child, nextDepth);
@@ -271,7 +279,8 @@ function scoreNodeKind(node: AnyNode, score: FunctionScore): void {
             }
             return;
         case 'NumericLiteral':
-            if (node.value === 0 || node.value === 1 || node.value === -1) {
+            // `-1` is a unary minus over the literal `1`, so `1` covers it.
+            if (node.value === 0 || node.value === 1) {
                 score.offByOneAffinity += 1;
             }
             return;
@@ -284,8 +293,6 @@ function scoreNodeKind(node: AnyNode, score: FunctionScore): void {
             return;
         case 'ConditionalExpression':
             score.eligibleSpanCount += 1;
-            return;
-        default:
             return;
     }
 }
@@ -324,23 +331,17 @@ function isOffByOneMethodCall(callee: unknown): boolean {
     }
     const property = callee.property;
     return (
-        isNode(property) &&
-        property.type === 'Identifier' &&
-        typeof property.name === 'string' &&
-        OFF_BY_ONE_METHODS.has(property.name)
+        isNode(property) && property.type === 'Identifier' && OFF_BY_ONE_METHODS.has(property.name)
     );
 }
 
 /**
  * True when a node's source offsets fall inside a `// Stryker disable` range.
- * A node missing `start`/`end` (never the case for `@babel/parser` output, but
- * the babel types allow `null`) coerces to `-1`/`Infinity`, which can never be
- * contained by a finite directive range — so it correctly reports `false`
- * without a separate guard branch.
+ * `@babel/parser` always sets `start`/`end` on the nodes it produces (the babel
+ * types merely allow `null`), so they are read as numbers.
  */
 function isDisabled(node: AnyNode, disabled: DisabledRanges): boolean {
-    const start = (node as { start?: number | null }).start ?? -1;
-    const end = (node as { end?: number | null }).end ?? Number.POSITIVE_INFINITY;
+    const { start, end } = node as { start: number; end: number };
     return disabled.some(range => start >= range.start && end <= range.end);
 }
 
@@ -380,28 +381,23 @@ function nextLineSpan(content: string, commentEnd: number): { start: number; end
  * comments arrive in source order (`@babel/parser` emits them that way).
  */
 function findDisabledRanges(
-    comments: AnyNode[],
+    comments: readonly SourceComment[],
     content: string,
     sourceLength: number,
 ): DisabledRanges {
     const ranges: DisabledRanges = [];
     let blockStart: number | undefined;
-    for (const comment of comments) {
-        const value = (comment as { value?: string }).value;
-        const start = (comment as { start?: number }).start;
-        const end = (comment as { end?: number }).end;
-        if (typeof value !== 'string') {
-            continue;
-        }
+    for (const { value, start, end } of comments) {
         const isNextLine = value.includes('next-line');
         if (value.includes('Stryker disable')) {
-            if (isNextLine && typeof end === 'number') {
+            if (isNextLine) {
                 ranges.push(nextLineSpan(content, end));
-            } else if (!isNextLine && typeof start === 'number' && blockStart === undefined) {
-                blockStart = start;
+            } else {
+                // A disable inside an open block keeps the block's original start.
+                blockStart ??= start;
             }
         } else if (value.includes('Stryker restore') && !isNextLine && blockStart !== undefined) {
-            ranges.push({ start: blockStart, end: start ?? sourceLength });
+            ranges.push({ start: blockStart, end: start });
             blockStart = undefined;
         }
     }
@@ -468,24 +464,21 @@ interface FunctionCandidate {
  */
 function functionNameOf(fnNode: AnyNode): string | undefined {
     const id = fnNode.id;
-    if (isNode(id) && id.type === 'Identifier' && typeof id.name === 'string') {
+    if (isNode(id) && id.type === 'Identifier') {
         return id.name;
     }
     const key = fnNode.key;
     if (!isNode(key)) {
         return undefined;
     }
-    if (key.type === 'Identifier' && typeof key.name === 'string') {
+    if (key.type === 'Identifier') {
         return key.name;
     }
-    if (key.type === 'StringLiteral' && typeof key.value === 'string') {
+    if (key.type === 'StringLiteral') {
         return key.value;
     }
     if (key.type === 'PrivateName') {
-        const inner = key.id;
-        if (isNode(inner) && typeof inner.name === 'string') {
-            return `#${inner.name}`;
-        }
+        return `#${key.id.name}`;
     }
     return undefined;
 }
@@ -528,7 +521,7 @@ function candidatesForFile(
         errorRecovery: false,
     });
     const program = ast.program as unknown as AnyNode;
-    const comments = (ast.comments ?? []) as unknown as AnyNode[];
+    const comments = (ast.comments ?? []) as unknown as SourceComment[];
     const disabled = findDisabledRanges(comments, file.content, file.content.length);
 
     const { minRiskScore, requireCoverage } = config.dynamicLLM.targeting;

@@ -203,10 +203,10 @@ function childKeepsRaw(type: unknown, key: string, keepRaw: boolean): boolean {
     if (type === 'TemplateLiteral') {
         return keepRaw && key === 'quasis';
     }
-    if (type === 'TemplateElement') {
-        return keepRaw && key === 'value';
-    }
-    return false;
+    // Everywhere else the flag is only ever `true` on a `TemplateElement` and its
+    // `value` object (reached through the two branches above), whose children
+    // carry it on; any other node sees `false` and so passes `false` down.
+    return keepRaw;
 }
 
 /**
@@ -310,6 +310,7 @@ function startsRegex(before: string): boolean {
 function scanQuoted(text: string, start: number): number {
     const quote = text.charAt(start);
     let i = start + 1;
+    // Stryker disable next-line EqualityOperator: at `i === text.length` `charAt` is '' and matches no case below, so `<=` takes one more no-op step and returns the same offset.
     while (i < text.length) {
         const ch = text.charAt(i);
         if (ch === '\\') {
@@ -329,12 +330,13 @@ function scanQuoted(text: string, start: number): number {
 
 /**
  * The end offset (exclusive) of a regex literal starting at `start`: past its
- * closing `/` and flags, honouring escapes and `[…]` classes (where `/` is
- * literal); an unterminated regex ends at the line terminator or the text end.
+ * closing `/`, honouring escapes and `[…]` classes (where `/` is literal); an
+ * unterminated regex ends at the line terminator or the text end.
  */
 function scanRegex(text: string, start: number): number {
     let i = start + 1;
     let inClass = false;
+    // Stryker disable next-line EqualityOperator: at `i === text.length` `charAt` is '' and matches no case below, so `<=` takes one more no-op step and returns the same offset.
     while (i < text.length) {
         const ch = text.charAt(i);
         if (ch === '\\') {
@@ -349,11 +351,9 @@ function scanRegex(text: string, start: number): number {
         } else if (ch === ']') {
             inClass = false;
         } else if (ch === '/' && !inClass) {
-            i += 1;
-            while (i < text.length && /[a-z]/i.test(text.charAt(i))) {
-                i += 1;
-            }
-            return i;
+            // The flags that follow are ordinary letters: the main scan copies
+            // them through unchanged, so they need no handling here.
+            return i + 1;
         }
         i += 1;
     }
@@ -376,6 +376,7 @@ function stripCommentsTolerant(text: string): string {
     const substitutions: number[] = [];
     let braces = 0;
     let inTemplate = false;
+    // Stryker disable next-line EqualityOperator: at `i === text.length` every branch emits '' and steps past the end, so `<=` runs one more no-op iteration with the same output.
     while (i < text.length) {
         if (inTemplate) {
             // Template text runs to its closing backtick or the next `${`, both
@@ -430,6 +431,7 @@ function scanTemplateText(
     start: number,
 ): { end: number; opensSubstitution: boolean } {
     let i = start;
+    // Stryker disable next-line EqualityOperator: at `i === text.length` `charAt` is '' and matches no case below, so `<=` takes one more no-op step and returns the same end.
     while (i < text.length) {
         const ch = text.charAt(i);
         if (ch === '\\') {
@@ -444,6 +446,7 @@ function scanTemplateText(
         }
         i += 1;
     }
+    // Stryker disable next-line BooleanLiteral: an unterminated template ends at the text end, where opening a substitution (`true`) changes nothing the caller emits.
     return { end: text.length, opensSubstitution: false };
 }
 
@@ -554,8 +557,9 @@ export function expressionShape(text: string): string | undefined {
  * same way there as it is for shape matching.
  */
 export function parseExpressionTolerant(text: string): Node | undefined {
-    const ast = tryParse(() => parseExpression(text, PARSE_OPTIONS), TOLERATED_EXPRESSION_REASONS);
-    return ast === undefined ? undefined : (ast as Node);
+    return tryParse(() => parseExpression(text, PARSE_OPTIONS), TOLERATED_EXPRESSION_REASONS) as
+        | Node
+        | undefined;
 }
 
 /** A comment's `[start, end)` offsets in the ORIGINAL (unwrapped) text. */
@@ -601,14 +605,17 @@ interface Splice extends CommentSpan {
  * the order the splices are applied in.
  */
 function spliceFor(text: string, { start, end }: CommentSpan): Splice {
-    const lineStart = text.lastIndexOf('\n', start - 1) + 1;
+    // `text[start]` is the comment's own `/`, never a line feed, so searching
+    // back from `start` finds the same line feed as searching from `start - 1`.
+    const lineStart = text.lastIndexOf('\n', start) + 1;
     const lineFeed = text.indexOf('\n', end);
     const lineEnd = lineFeed === -1 ? text.length : lineFeed;
     const ownsLines =
         INLINE_BLANK.test(text.slice(lineStart, start)) &&
         INLINE_BLANK.test(text.slice(end, lineEnd));
     if (ownsLines) {
-        return { start: lineStart, end: lineFeed === -1 ? lineEnd : lineEnd + 1, replacement: '' };
+        // `lineEnd + 1` swallows the line feed; past the text end it is a no-op slice.
+        return { start: lineStart, end: lineEnd + 1, replacement: '' };
     }
     // Any ECMAScript line terminator inside the comment (LF, CR, LS, PS) ends
     // a line for ASI; one LF stands in for all of them.
