@@ -24,7 +24,14 @@ beforeAll(async () => {
     await writeFile(path.join(dir, 'src', 'a.ts'), 'export const a = 1;\n', 'utf8');
     await writeFile(path.join(dir, 'src', 'b.ts'), 'export const b = 2;\n', 'utf8');
     await writeFile(path.join(dir, 'other.ts'), 'export const c = 3;\n', 'utf8');
+    await mkdir(path.join(dir, 'tools'), { recursive: true });
+    await writeFile(path.join(dir, 'tools', 't.ts'), 'export const t = 4;\n', 'utf8');
 });
+
+/** Sorted project-relative names of what the reader returned. */
+function relNames(files: readonly { fileName: string }[]): string[] {
+    return files.map(f => path.relative(dir, f.fileName)).sort();
+}
 
 afterAll(async () => {
     if (dir) {
@@ -48,6 +55,37 @@ describe('readMutateSources', () => {
         const files = await readMutateSources(dir, ['src/**/*.ts', 'src/a.ts']);
         const names = files.map(f => path.basename(f.fileName)).sort();
         expect(names).toEqual(['a.ts', 'b.ts']);
+    });
+
+    it('honours a negated pattern by dropping what it matches', async () => {
+        const files = await readMutateSources(dir, ['src/**/*.ts', '!src/a.ts']);
+        expect(relNames(files)).toEqual(['src/b.ts']);
+    });
+
+    it('applies patterns in order, so a later positive pattern re-adds a negated file', async () => {
+        const files = await readMutateSources(dir, ['src/**/*.ts', '!src/**/*.ts', 'src/a.ts']);
+        expect(relNames(files)).toEqual(['src/a.ts']);
+    });
+
+    it('a negation before any positive pattern removes nothing', async () => {
+        const files = await readMutateSources(dir, ['!src/a.ts', 'src/**/*.ts']);
+        expect(relNames(files)).toEqual(['src/a.ts', 'src/b.ts']);
+    });
+
+    it('reads the whole file for a Stryker mutation-range suffix', async () => {
+        const files = await readMutateSources(dir, ['src/a.ts:1-1', 'src/b.ts:1:4-1:8']);
+        expect(relNames(files)).toEqual(['src/a.ts', 'src/b.ts']);
+        expect(files.find(f => f.fileName.endsWith('a.ts'))?.content).toBe('export const a = 1;\n');
+    });
+
+    it('a negated range pattern removes the whole file', async () => {
+        const files = await readMutateSources(dir, ['src/**/*.ts', '!src/a.ts:1-1']);
+        expect(relNames(files)).toEqual(['src/b.ts']);
+    });
+
+    it('keeps a colon that is not a range suffix', async () => {
+        const files = await readMutateSources(dir, ['src/a.ts:x-1', 'src/a.ts:1', 'tools/*.ts']);
+        expect(relNames(files)).toEqual(['tools/t.ts']);
     });
 
     it('falls back to DEFAULT_MUTATE_PATTERNS when patterns is empty or undefined', async () => {

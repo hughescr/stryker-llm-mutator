@@ -346,6 +346,42 @@ function classify(items, threshold) {
         expect(reads).toStrictEqual([[projectDir, undefined]]);
     });
 
+    /** Run the wrapper and return the `patterns` argument source reading received. */
+    async function patternsSeenFor(
+        mutate: unknown,
+    ): Promise<readonly string[] | undefined | 'not-called'> {
+        let seen: readonly string[] | undefined | 'not-called' = 'not-called';
+        await withLlmMutators(
+            { ...dynamicOnly, ...(mutate === undefined ? {} : { mutate: mutate as string[] }) },
+            {
+                log: () => {},
+                projectDir,
+                seams: {
+                    ...noFilesSeams(),
+                    readSources: (_dir, patterns) => {
+                        seen = patterns;
+                        return Promise.resolve([]);
+                    },
+                },
+            },
+        );
+        return seen;
+    }
+
+    it("hands the wrapped config's own mutate globs to source reading", async () => {
+        const mutate = ['src/**/*.ts', '!src/index.ts', 'tools/**/*.ts'];
+        expect(await patternsSeenFor(mutate)).toStrictEqual(mutate);
+    });
+
+    it('hands an empty mutate array through (the reader applies the default set)', async () => {
+        expect(await patternsSeenFor([])).toStrictEqual([]);
+    });
+
+    it('treats a non-array mutate as absent', async () => {
+        expect(await patternsSeenFor('src/**/*.ts')).toBeUndefined();
+        expect(await patternsSeenFor(null)).toBeUndefined();
+    });
+
     it('injects with augment semantics: built-ins stay registered', async () => {
         await withLlmMutators(dynamicOnly, { log: () => {}, projectDir, seams: noFilesSeams() });
         expect(allMutators.slice(0, pristine.length)).toStrictEqual(pristine);

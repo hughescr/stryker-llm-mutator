@@ -24,6 +24,12 @@ import type { SourceFileInput } from '../pipeline/targeting';
 /** The default `mutate` glob when the target config sets none. */
 export const DEFAULT_MUTATE_PATTERNS: readonly string[] = ['src/**/*.ts'];
 
+/** Stryker's `mutate` negation marker (a leading `!`). */
+const NEGATION_PREFIX = '!';
+
+/** Stryker's mutation-range suffix: `:10-20` or `:10:4-20:8` (see its `MUTATION_RANGE_REGEX`). */
+const RANGE_SUFFIX = /:\d+(?::\d+)?-\d+(?::\d+)?$/;
+
 /**
  * Read the source files Stryker will mutate (the `mutate` glob set), so the
  * dynamic-LLM pre-pass can target them. Resolves each match against `projectDir`
@@ -31,9 +37,12 @@ export const DEFAULT_MUTATE_PATTERNS: readonly string[] = ['src/**/*.ts'];
  *
  * Uses Node 26's `glob` from `node:fs/promises` (an async iterator). It yields
  * paths RELATIVE to its `cwd` option, so each match is resolved against
- * `projectDir`. Negated `!`-patterns are not handled (matching the prior Bun
- * behaviour): each pattern is treated positively. An absent/empty `patterns`
- * falls back to {@link DEFAULT_MUTATE_PATTERNS}.
+ * `projectDir`. Patterns follow Stryker's own `mutate` semantics, applied in
+ * order: a plain pattern adds the files it matches; a `!`-negated pattern removes
+ * the files it matches from what was selected so far (a later plain pattern can
+ * add them back); and a mutation-range suffix (`src/a.ts:10-20`,
+ * `src/a.ts:10:4-20:8`) is stripped, so the WHOLE file is read. An absent/empty
+ * `patterns` falls back to {@link DEFAULT_MUTATE_PATTERNS}.
  *
  * @param projectDir The project root the globs and absolute fileNames resolve against.
  * @param patterns The `mutate` globs (the resolved Stryker `mutate` value), or empty for the default.
@@ -47,21 +56,26 @@ export async function readMutateSources(
     const effective =
         patterns !== undefined && patterns.length > 0 ? patterns : DEFAULT_MUTATE_PATTERNS;
 
-    const seen = new Set<string>();
-    const files: SourceFileInput[] = [];
-    for (const pattern of effective) {
-        // oxlint-disable-next-line no-await-in-loop -- sequential glob scans accumulate into one set; the volume is small (one or a few patterns).
+    const selected = new Set<string>();
+    for (const raw of effective) {
+        const negated = raw.startsWith(NEGATION_PREFIX);
+        const pattern = raw.slice(negated ? NEGATION_PREFIX.length : 0).replace(RANGE_SUFFIX, '');
+        // oxlint-disable-next-line no-await-in-loop -- patterns apply in order (a negation removes what earlier ones added), so the scans are sequential; the volume is small.
         for await (const match of glob(pattern, { cwd: root })) {
             // Node yields cwd-relative paths; resolve to the absolute fileName.
             const absolute = resolve(root, match);
-            if (seen.has(absolute)) {
-                continue;
+            if (negated) {
+                selected.delete(absolute);
+            } else {
+                selected.add(absolute);
             }
-            seen.add(absolute);
-            // oxlint-disable-next-line no-await-in-loop -- reading discovered files; bounded by the mutate glob set.
-            const content = await readFile(absolute, 'utf8');
-            files.push({ fileName: absolute, content });
         }
     }
-    return files;
+    // Read only the survivors, concurrently.
+    return await Promise.all(
+        [...selected].map(async fileName => ({
+            fileName,
+            content: await readFile(fileName, 'utf8'),
+        })),
+    );
 }

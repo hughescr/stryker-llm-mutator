@@ -174,7 +174,15 @@ export async function withLlmMutators<T extends WithLlmMutatorsConfig>(
 
     // dynamicLLM (ASYNC pre-pass) — reuses the run.ts pre-pass WITHOUT `new Stryker()`.
     if (gate.runDynamicLLM) {
-        await runDynamicLlmPrePass(cfg, options.projectDir ?? process.cwd(), log, options.seams);
+        await runDynamicLlmPrePass(
+            cfg,
+            options.projectDir ?? process.cwd(),
+            // The wrapped config's own `mutate` (Stryker requires an array; anything
+            // else counts as absent). Empty/absent → the reader's default set, as on the CLI path.
+            Array.isArray(config.mutate) ? config.mutate : undefined,
+            log,
+            options.seams,
+        );
     }
 
     // Return a CLEAN config: Stryker sees no unknown `llmMutator` key, and the
@@ -206,6 +214,7 @@ export async function withLlmMutators<T extends WithLlmMutatorsConfig>(
 async function runDynamicLlmPrePass(
     cfg: LlmMutatorConfig,
     projectDir: string,
+    mutate: readonly string[] | undefined,
     log: WithLlmMutatorsLog,
     seams: DynamicPrePassSeams | undefined,
 ): Promise<void> {
@@ -213,7 +222,7 @@ async function runDynamicLlmPrePass(
     // provider + source read + pre-pass: the step the CLI driver shares. The
     // wrapper has no `--frozen` flag, so the config's own `frozen` stands.
     const built = await runDynamicPrePass(
-        { config: cfg, projectDir, mutate: undefined, frozen: undefined, log },
+        { config: cfg, projectDir, mutate, frozen: undefined, log },
         seams,
     );
     // The bookkeeper alias makes a plain `// Stryker disable … llm` cover every
