@@ -124,7 +124,33 @@ describe('buildRunPlan — injection mode downgrade', () => {
 describe('buildRunPlan — Stryker options mapping', () => {
     it('omits all optional keys when flags are unset (use the target config values)', () => {
         const plan = buildRunPlan(options(), config(), undefined);
-        expect(plan.strykerOptions).toEqual({});
+        expect(plan.strykerOptions).toStrictEqual({});
+    });
+
+    const singleFlag: [string, Partial<RunOptions>, Record<string, unknown>][] = [
+        ['mutate', { mutate: ['a.ts'] }, { mutate: ['a.ts'] }],
+        ['concurrency', { concurrency: 3 }, { concurrency: 3 }],
+        ['reporters', { reporters: ['html'] }, { reporters: ['html'] }],
+        ['incremental=false', { incremental: false }, { incremental: false }],
+        ['incremental=true', { incremental: true }, { incremental: true }],
+        ['tempDirName', { tempDirName: '.t' }, { tempDirName: '.t' }],
+    ];
+    it.each(singleFlag)(
+        'sets ONLY the %s key when only that flag is given',
+        (_name, partial, expected) => {
+            const plan = buildRunPlan(options(partial), config(), undefined);
+            expect(plan.strykerOptions).toStrictEqual(expected);
+        },
+    );
+
+    it('sets ONLY configFile when only a config file was resolved', () => {
+        const plan = buildRunPlan(options(), config(), '/proj/c.mjs');
+        expect(plan.strykerOptions).toStrictEqual({ configFile: '/proj/c.mjs' });
+    });
+
+    it('does not treat an empty reporters list as unset (it is forwarded)', () => {
+        const plan = buildRunPlan(options({ reporters: [] }), config(), undefined);
+        expect(plan.strykerOptions).toStrictEqual({ reporters: [] });
     });
 
     it('forwards the resolved config file path', () => {

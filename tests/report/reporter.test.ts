@@ -236,6 +236,190 @@ describe('formatReport — filtered artifact', () => {
     });
 });
 
+describe('formatReport — exact survivor lines', () => {
+    it('renders file:line:col, two spaces, name, two spaces, then the replacement', () => {
+        const out = formatReport(
+            [mutant({ id: '1', mutatorName: 'NumberLiteralValue', replacement: '0' })],
+            COST,
+        );
+        expect(out.survivorsText).toBe(
+            'SURVIVORS (test holes — our mutants the suite did not kill):\n' +
+                '/abs/a.ts:10:4  NumberLiteralValue  0',
+        );
+    });
+
+    it('renders a survivor with no replacement text as an empty tail', () => {
+        const out = formatReport([mutant({ id: '1', replacement: undefined })], COST);
+        expect(out.survivorsText.split('\n')[1]).toBe('/abs/a.ts:10:4  llm  ');
+    });
+
+    it('renders original -> replacement and the parenthesised rationale', () => {
+        const enrichment = new Map<string, MutantEnrichment>([
+            ['1', { original: 'x + 1', tag: 'flip', rationale: 'why' }],
+        ]);
+        const out = formatReport([mutant({ id: '1', replacement: 'x - 1' })], COST, {
+            enrichment,
+        });
+        expect(out.survivorsText.split('\n')[1]).toBe(
+            '/abs/a.ts:10:4  llm/flip  x + 1 -> x - 1  (why)',
+        );
+    });
+
+    it('ignores EMPTY enrichment strings (tag, original, rationale)', () => {
+        const enrichment = new Map<string, MutantEnrichment>([
+            ['1', { original: '', tag: '', rationale: '' }],
+        ]);
+        const out = formatReport([mutant({ id: '1', replacement: 'a - 1' })], COST, {
+            enrichment,
+        });
+        expect(out.survivorsText.split('\n')[1]).toBe('/abs/a.ts:10:4  llm  a - 1');
+        // The filtered artifact still carries the (empty) fields verbatim, but the
+        // mutator name has no dangling "/".
+        expect(out.filtered.mutants[0]?.mutatorName).toBe('llm');
+    });
+
+    it('shows only the survivors among our mutants (killed, timed-out and no-coverage are omitted)', () => {
+        const results = [
+            mutant({ id: '1', status: 'Killed', location: loc(1, 0) }),
+            mutant({ id: '2', status: 'Survived', location: loc(2, 0) }),
+            mutant({ id: '3', status: 'NoCoverage', location: loc(3, 0) }),
+            mutant({ id: '4', status: 'Timeout', location: loc(4, 0) }),
+            mutant({ id: '5', status: 'Ignored', location: loc(5, 0) }),
+        ];
+        const lines = formatReport(results, COST).survivorsText.split('\n');
+        expect(lines).toEqual([
+            'SURVIVORS (test holes — our mutants the suite did not kill):',
+            '/abs/a.ts:2:0  llm  a - 1',
+        ]);
+    });
+
+    it('does not reorder or mutate the caller results array', () => {
+        const results = [
+            mutant({ id: '1', location: loc(9, 0) }),
+            mutant({ id: '2', location: loc(1, 0) }),
+        ];
+        formatReport(results, COST);
+        expect(results.map(r => r.id)).toEqual(['1', '2']);
+    });
+
+    it.each([
+        [
+            'file name decides first',
+            { fileName: '/abs/a.ts', line: 99, column: 99 },
+            { fileName: '/abs/b.ts', line: 1, column: 0 },
+        ],
+        [
+            'then the line',
+            { fileName: '/abs/a.ts', line: 3, column: 99 },
+            { fileName: '/abs/a.ts', line: 4, column: 0 },
+        ],
+        [
+            'then the column',
+            { fileName: '/abs/a.ts', line: 4, column: 1 },
+            { fileName: '/abs/a.ts', line: 4, column: 2 },
+        ],
+    ])('sort order: %s', (_name, first, second) => {
+        const at = (id: string, k: typeof first) =>
+            mutant({ id, fileName: k.fileName, location: loc(k.line, k.column) });
+        const survivors = (list: MutantResult[]) =>
+            formatReport(list, COST)
+                .survivorsText.split('\n')
+                .slice(1)
+                .map(l => l.split('  ')[0]);
+        const expected = [
+            `${first.fileName}:${String(first.line)}:${String(first.column)}`,
+            `${second.fileName}:${String(second.line)}:${String(second.column)}`,
+        ];
+        expect(survivors([at('1', first), at('2', second)])).toEqual(expected);
+        expect(survivors([at('2', second), at('1', first)])).toEqual(expected);
+    });
+});
+
+describe('formatReport — exact summary', () => {
+    it('is the four-line summary without a category line for non-LLM mutants', () => {
+        const out = formatReport(
+            [
+                mutant({ id: '1', mutatorName: 'NumberLiteralValue', status: 'Survived' }),
+                mutant({ id: '2', mutatorName: 'NumberLiteralValue', status: 'Killed' }),
+            ],
+            COST,
+        );
+        expect(out.summaryText).toBe(
+            'Injected mutants: 2 (killed 1, survived 1, no-coverage 0, timeout 0)\n' +
+                'NOTE: the standard Stryker score is BLENDED — it includes these injected ' +
+                'mutants and is NOT comparable to a vanilla Stryker mutation score.\n' +
+                'Total LLM cost: $3.46 across 42 calls',
+        );
+    });
+
+    it('puts the category line between the counts and the NOTE', () => {
+        const out = formatReport(
+            [
+                mutant({ id: '1', mutatorName: 'LlmNumber', status: 'Killed' }),
+                mutant({ id: '2', mutatorName: 'LlmArithmetic', status: 'Killed' }),
+                mutant({ id: '3', mutatorName: 'LlmArithmetic', status: 'Killed' }),
+                mutant({ id: '4', mutatorName: 'LlmComparison', status: 'Killed' }),
+            ],
+            COST,
+        );
+        // Insertion order is Number, Arithmetic, Comparison: neither it nor its
+        // reversal is the expected count-desc / name-asc order.
+        expect(out.summaryText.split('\n')[1]).toBe(
+            'LLM mutants by category: LlmArithmetic 2, LlmComparison 1, LlmNumber 1',
+        );
+        expect(out.summaryText.split('\n')).toHaveLength(4);
+    });
+});
+
+describe('formatReport — exact filtered artifact', () => {
+    it('carries exactly the fields Stryker and the enrichment supply', () => {
+        const enrichment = new Map<string, MutantEnrichment>([
+            ['1', { original: 'x + 1', tag: 'flip', rationale: 'r' }],
+        ]);
+        const out = formatReport(
+            [
+                mutant({ id: '1', replacement: 'x - 1' }),
+                mutant({ id: '2', mutatorName: 'NumberLiteralValue', status: 'Killed' }),
+                mutant({ id: '3', replacement: undefined, status: 'NoCoverage' }),
+            ],
+            COST,
+            { enrichment },
+        );
+        expect(out.filtered).toStrictEqual({
+            mutants: [
+                {
+                    id: '1',
+                    fileName: '/abs/a.ts',
+                    line: 10,
+                    column: 4,
+                    mutatorName: 'llm/flip',
+                    status: 'Survived',
+                    replacement: 'x - 1',
+                    original: 'x + 1',
+                    rationale: 'r',
+                },
+                {
+                    id: '2',
+                    fileName: '/abs/a.ts',
+                    line: 10,
+                    column: 4,
+                    mutatorName: 'NumberLiteralValue',
+                    status: 'Killed',
+                    replacement: 'a - 1',
+                },
+                {
+                    id: '3',
+                    fileName: '/abs/a.ts',
+                    line: 10,
+                    column: 4,
+                    mutatorName: 'llm',
+                    status: 'NoCoverage',
+                },
+            ],
+        });
+    });
+});
+
 /** A 1-based Stryker location helper. */
 function loc(line: number, column: number): MutantResult['location'] {
     return { start: { line, column }, end: { line, column: column + 3 } };

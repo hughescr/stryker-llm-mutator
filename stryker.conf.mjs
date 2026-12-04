@@ -18,7 +18,20 @@ const config = {
         path.resolve(__dirname, 'dist/index.js'),
         '@stryker-mutator/typescript-checker',
     ],
-    mutate: ['src/**/*.ts'],
+    mutate: [
+        'src/**/*.ts',
+        // These two files cannot be loaded under Bun: they import
+        // @stryker-mutator/core, whose instrumenter throws `generator is not a
+        // function` (the same reason bunfig.toml exempts them from coverage), so no
+        // test can reach them and every mutant in them would be NoCoverage. They are
+        // thin wiring only: their logic lives in the tested files executeRun
+        // (src/driver/execute.ts), runCli (src/driver/cli-main.ts), runDynamicPrePass
+        // (src/driver/dynamic-prepass.ts), describePlan (src/driver/messages.ts),
+        // buildRunPlan (src/driver/plan.ts) and renderReport (src/report/render.ts).
+        // They stay in the sandbox copy (see ignorePatterns); they are just not mutated.
+        '!src/driver/run.ts',
+        '!src/cli.ts',
+    ],
     ignorePatterns: [
         '**',
         '!src/**/*.ts',

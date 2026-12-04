@@ -48,17 +48,22 @@
  */
 
 import process from 'node:process';
-import { resolve } from 'node:path';
 
 import { expandExcludedMutations, installLlmDirectiveAliasIntoStryker } from './directive-alias';
 import { injectMutators } from './injection';
-import { createProvider } from './llm/factory';
-import { CostAccumulator, ResponseCache } from './llm/index';
-import { createBudgetedProvider } from './pipeline/budgeted-provider';
-import { llmMutatorConfigSchema, type LlmMutatorConfigInput } from './config';
+import {
+    llmMutatorConfigSchema,
+    type LlmMutatorConfig,
+    type LlmMutatorConfigInput,
+} from './config';
 import { selectHeuristicMutators } from './driver/select-mutators';
-import { assertLlmCredentials, buildLlmMutator, gateSwitches } from './driver/gate';
-import { readMutateSources } from './driver/read-sources';
+import { gateSwitches } from './driver/gate';
+import {
+    type DynamicPrePassSeams,
+    prePassCostLine,
+    runDynamicPrePass,
+} from './driver/dynamic-prepass';
+import { heuristicInjectionLine, llmInjectionLine, unimplementedNotices } from './driver/messages';
 import type { PartialStrykerOptions } from './driver/plan';
 import { setRunCost, setRunMap } from './runtime-state';
 
@@ -83,6 +88,11 @@ export interface WithLlmMutatorsOptions {
      * runs in the project root. Injectable for tests.
      */
     projectDir?: string;
+    /**
+     * Test seam: the provider construction and `mutate`-source reading the
+     * dynamic-LLM pre-pass uses. Defaults to the real implementations.
+     */
+    seams?: DynamicPrePassSeams;
 }
 
 /**
@@ -148,27 +158,23 @@ export async function withLlmMutators<T extends WithLlmMutatorsConfig>(
         log(`stryker-llm: ${gate.warning}`);
     }
 
-    // Heuristics (SYNCHRONOUS): select + augment-inject. `allMutators` is already
-    // resolved (the registry's TLA settled during this module's static-import
-    // graph), so this touches a ready array with no await.
-    if (gate.runHeuristics) {
-        const { mutators, unimplemented } = selectHeuristicMutators(cfg.heuristics);
-        if (unimplemented.length > 0) {
-            log(
-                `stryker-llm: requested operators not yet implemented (ignored): ${unimplemented.join(', ')}`,
-            );
-        }
-        if (mutators.length > 0) {
-            const injected = injectMutators(mutators, { mode: 'augment' });
-            log(
-                `stryker-llm: injected ${String(injected.injectedNames.length)} heuristic mutator(s): ${injected.injectedNames.join(', ')}`,
-            );
-        }
+    // Heuristics (SYNCHRONOUS): select + augment-inject (`injectMutators` defaults
+    // to `augment`). `allMutators` is already resolved (the registry's TLA settled
+    // during this module's static-import graph), so this touches a ready array with
+    // no await. With `heuristics.enabled` false the selection is empty, so nothing
+    // is injected.
+    const { mutators, unimplemented } = selectHeuristicMutators(cfg.heuristics);
+    for (const note of unimplementedNotices(unimplemented)) {
+        log(`stryker-llm: ${note}`);
+    }
+    if (mutators.length > 0) {
+        const injected = injectMutators(mutators);
+        log(heuristicInjectionLine(injected.injectedNames));
     }
 
     // dynamicLLM (ASYNC pre-pass) — reuses the run.ts pre-pass WITHOUT `new Stryker()`.
     if (gate.runDynamicLLM) {
-        await runDynamicLlmPrePass(cfg, options.projectDir ?? process.cwd(), log);
+        await runDynamicLlmPrePass(cfg, options.projectDir ?? process.cwd(), log, options.seams);
     }
 
     // Return a CLEAN config: Stryker sees no unknown `llmMutator` key, and the
@@ -198,60 +204,27 @@ export async function withLlmMutators<T extends WithLlmMutatorsConfig>(
  * underlying buildLlmMutator/pre-pass logic is covered offline with a MockProvider.
  */
 async function runDynamicLlmPrePass(
-    cfg: ReturnType<typeof llmMutatorConfigSchema.parse>,
+    cfg: LlmMutatorConfig,
     projectDir: string,
     log: WithLlmMutatorsLog,
+    seams: DynamicPrePassSeams | undefined,
 ): Promise<void> {
-    // Credential fail-fast BEFORE constructing any provider.
-    assertLlmCredentials(cfg);
-
-    const cost = new CostAccumulator();
-    const cache = new ResponseCache(resolve(projectDir, cfg.cacheDir));
-    const frozen = cfg.dynamicLLM.frozen;
-    const provider = createBudgetedProvider(createProvider(cfg), {
-        cache,
-        cost,
-        maxCostUsd: cfg.dynamicLLM.budget.maxCostUsd,
-        maxLlmCallsPerRun: cfg.dynamicLLM.budget.maxLlmCallsPerRun,
-        defaultModel: cfg.model,
-        log,
-        ...(frozen ? { cacheOnly: true } : {}),
-    });
-    if (frozen) {
-        log(
-            'stryker-llm: frozen-set mode (cache-only): re-scoring only already-cached ' +
-                'LLM proposals; cache misses yield no mutant — deterministic re-score.',
-        );
-    }
-
-    const files = await readMutateSources(projectDir, undefined);
-    // `cache` + `frozen` drive MONOTONE targeting: every already-cached function
-    // is always (freely) re-proposed; the caps bound only the new, paid ones.
-    const built = await buildLlmMutator(cfg, {
-        provider,
-        costAccumulator: cost,
-        files,
-        cwd: resolve(projectDir),
-        log,
-        cache,
-        frozen,
-    });
+    // Credential fail-fast (BEFORE any provider is constructed) + budgeted
+    // provider + source read + pre-pass: the step the CLI driver shares. The
+    // wrapper has no `--frozen` flag, so the config's own `frozen` stands.
+    const built = await runDynamicPrePass(
+        { config: cfg, projectDir, mutate: undefined, frozen: undefined, log },
+        seams,
+    );
     // The bookkeeper alias makes a plain `// Stryker disable … llm` cover every
     // `Llm<Category>`; install it BEFORE the first instrumentation. Its own
     // failure mode is a loud warning, never a throw.
     await installLlmDirectiveAliasIntoStryker(log);
-    const injected = injectMutators(built.mutators, { mode: 'augment' });
-    const [wildcard, ...categories] = injected.injectedNames;
-    log(
-        `stryker-llm: injected ${String(injected.injectedNames.length)} LLM mutator name(s): ` +
-            `${wildcard ?? ''} (wildcard), ${categories.join(', ')}`,
-    );
+    const injected = injectMutators(built.mutators);
+    log(llmInjectionLine(injected.injectedNames));
 
     // Stash for the Reporter plugin (same process, read at report time).
     setRunCost(built.costSnapshot);
     setRunMap(built.map);
-    log(
-        `stryker-llm: LLM pre-pass cost $${built.costSnapshot.totalUsd.toFixed(2)} / ` +
-            `${String(built.costSnapshot.calls)} calls`,
-    );
+    log(prePassCostLine(built.costSnapshot));
 }

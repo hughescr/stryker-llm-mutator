@@ -42,8 +42,7 @@ import type { MutantResult } from '@stryker-mutator/api/core';
 import type { Logger } from '@stryker-mutator/api/logging';
 import type { Reporter } from '@stryker-mutator/api/report';
 
-import { correlateEnrichment } from './correlate';
-import { formatReport } from './reporter';
+import { renderReport } from './render';
 import { getRuntimeState, resetRuntimeState } from '../runtime-state';
 
 /** The plugin name the user lists in `reporters: ['llm-mutator', ...]`. */
@@ -75,12 +74,7 @@ class LlmMutatorReporter implements Reporter {
      */
     onMutationTestReportReady(): void {
         const { cost, map } = getRuntimeState();
-        const enrichment = map === undefined ? undefined : correlateEnrichment(this.#results, map);
-        const report = formatReport(
-            this.#results,
-            cost,
-            enrichment === undefined ? {} : { enrichment },
-        );
+        const report = renderReport(this.#results, cost, map);
         this.#logger.info(report.survivorsText);
         this.#logger.info(report.summaryText);
         // The injected mutators left their cost/map in the shared singleton; clear

@@ -150,8 +150,7 @@ export function buildRunPlan(
     // have nothing of ours to inject (counting the deferred LLM mutators), so stock
     // Stryker still mutates with its built-ins. With dynamicLLM on, `replace` is
     // preserved so the run is genuinely ours-only (the LLM mutators alone).
-    const mode: InjectionMode =
-        opts.mode === 'replace' && !willInjectAnything ? 'augment' : opts.mode;
+    const mode: InjectionMode = willInjectAnything ? opts.mode : 'augment';
 
     return {
         projectDir: opts.projectDir,

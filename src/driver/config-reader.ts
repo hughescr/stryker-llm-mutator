@@ -111,8 +111,7 @@ export async function resolveConfigFilePath(
     // precedence (the lowest matching index wins).
     const candidates = SUPPORTED_CONFIG_FILE_NAMES.map(name => path.resolve(projectDir, name));
     const present = await Promise.all(candidates.map(exists));
-    const firstIndex = present.indexOf(true);
-    return firstIndex === -1 ? undefined : candidates[firstIndex];
+    return candidates.find((_candidate, index) => present[index]);
 }
 
 /**

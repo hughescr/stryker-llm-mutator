@@ -7,7 +7,7 @@
 
 import { describe, expect, it } from 'bun:test';
 
-import { parseArgs, type RunOptions } from '../../src/driver/cli-args';
+import { parseArgs, type RunOptions, USAGE } from '../../src/driver/cli-args';
 
 const CWD = '/work/project';
 
@@ -178,6 +178,139 @@ describe('parseArgs — missing flag values', () => {
 describe('parseArgs — unknown flags', () => {
     it('rejects an unknown flag', () => {
         expect(fail(['run', '--frobnicate'])).toContain('unknown flag');
+    });
+});
+
+describe('parseArgs — exact usage and error texts', () => {
+    const USAGE_TEXT =
+        'usage: stryker-llm run [projectDir] [--ours-only|--augment] [--dry-run|--live] ' +
+        '[--mutate <glob>]... [--config-file <path>] [--concurrency <n>] ' +
+        '[--reporters <r,...>] [--incremental|--no-incremental] [--temp-dir <name>] [--frozen]';
+
+    it('USAGE is the one-line usage string', () => {
+        expect(USAGE).toBe(USAGE_TEXT);
+    });
+
+    it.each([
+        [[], `expected subcommand "run".\n${USAGE_TEXT}`],
+        [['nope'], `expected subcommand "run".\n${USAGE_TEXT}`],
+        [['--live', 'run'], `expected subcommand "run".\n${USAGE_TEXT}`],
+        [['run', '--mutate'], `flag --mutate requires a value.\n${USAGE_TEXT}`],
+        [['run', '--temp-dir', '--live'], `flag --temp-dir requires a value.\n${USAGE_TEXT}`],
+        [['run', '--frobnicate'], `unknown flag: --frobnicate\n${USAGE_TEXT}`],
+        [['run', 'a', 'b'], `unexpected extra positional argument: b\n${USAGE_TEXT}`],
+        [
+            ['run', '--ours-only', '--augment'],
+            `--ours-only and --augment are mutually exclusive.\n${USAGE_TEXT}`,
+        ],
+        [
+            ['run', '--dry-run', '--live'],
+            `--dry-run and --live are mutually exclusive.\n${USAGE_TEXT}`,
+        ],
+        [
+            ['run', '--concurrency', 'lots'],
+            '--concurrency must be a positive integer (got "lots").',
+        ],
+    ])('%j fails with the exact message', (argv, message) => {
+        expect(fail(argv)).toBe(message);
+    });
+
+    it('checks mode exclusivity before run-mode exclusivity', () => {
+        expect(fail(['run', '--ours-only', '--augment', '--dry-run', '--live'])).toContain(
+            '--ours-only and --augment',
+        );
+    });
+});
+
+describe('parseArgs — --concurrency value validation', () => {
+    it.each(['4', '1', '12', '007', '1000000'])('accepts %s', value => {
+        expect(ok(['run', '--concurrency', value]).concurrency).toBe(Number(value));
+    });
+
+    it.each(['0', '00', '-3', '1.5', '1e3', '0x10', ' 3', '3 ', '12abc', 'abc12', '4a', 'a4', '٣'])(
+        'rejects %j',
+        value => {
+            expect(fail(['run', '--concurrency', value])).toBe(
+                `--concurrency must be a positive integer (got "${value}").`,
+            );
+        },
+    );
+
+    it('rejects an empty value as a positive integer error, not a missing value', () => {
+        expect(fail(['run', '--concurrency', ''])).toContain('positive integer');
+    });
+});
+
+describe('parseArgs — comma-list splitting', () => {
+    it('trims every entry and drops empty ones (--mutate)', () => {
+        expect(ok(['run', '--mutate', ' a.ts , ,b.ts,,  ,c.ts ']).mutate).toStrictEqual([
+            'a.ts',
+            'b.ts',
+            'c.ts',
+        ]);
+    });
+
+    it('trims every entry and drops empty ones (--reporters)', () => {
+        expect(ok(['run', '--reporters', ' html , ,clear-text,']).reporters).toStrictEqual([
+            'html',
+            'clear-text',
+        ]);
+    });
+
+    it('a list of only separators yields an empty list, not an absent option', () => {
+        expect(ok(['run', '--reporters', ',, ,']).reporters).toStrictEqual([]);
+        expect(ok(['run', '--mutate', ',']).mutate).toStrictEqual([]);
+    });
+});
+
+describe('parseArgs — option objects carry only the keys that were given', () => {
+    it('a bare run has exactly the four always-present keys', () => {
+        expect(ok(['run'])).toStrictEqual({
+            projectDir: CWD,
+            mode: 'augment',
+            live: false,
+            mutate: [],
+        });
+    });
+
+    it.each([
+        [['--config-file', 'c.mjs'], { configFile: 'c.mjs' }],
+        [['--concurrency', '3'], { concurrency: 3 }],
+        [['--reporters', 'html'], { reporters: ['html'] }],
+        [['--incremental'], { incremental: true }],
+        [['--no-incremental'], { incremental: false }],
+        [['--temp-dir', 't'], { tempDirName: 't' }],
+        [['--frozen'], { frozen: true }],
+    ])('%j adds only its own key', (flags, extra) => {
+        expect(ok(['run', ...flags])).toStrictEqual({
+            projectDir: CWD,
+            mode: 'augment',
+            live: false,
+            mutate: [],
+            ...extra,
+        });
+    });
+
+    it('--live and --ours-only set their fields and nothing else', () => {
+        expect(ok(['run', '--live', '--ours-only'])).toStrictEqual({
+            projectDir: CWD,
+            mode: 'replace',
+            live: true,
+            mutate: [],
+        });
+    });
+
+    it('a repeated scalar flag keeps the last value', () => {
+        expect(ok(['run', '--temp-dir', 'a', '--temp-dir', 'b']).tempDirName).toBe('b');
+        expect(ok(['run', '--incremental', '--no-incremental']).incremental).toBe(false);
+    });
+
+    it('a flag value is consumed, not mistaken for the positional projectDir', () => {
+        expect(ok(['run', '--temp-dir', 'x', '/p'])).toMatchObject({
+            projectDir: '/p',
+            tempDirName: 'x',
+        });
+        expect(ok(['run', '--mutate', 'src/**']).projectDir).toBe(CWD);
     });
 });
 

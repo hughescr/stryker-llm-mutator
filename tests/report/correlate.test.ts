@@ -147,6 +147,29 @@ describe('correlateEnrichment', () => {
         expect(noLoc.size).toBe(0);
     });
 
+    it.each([
+        ['nothing', { original: undefined, rationale: undefined, mutatorName: 'plain' }, {}],
+        [
+            'only the original',
+            { original: 'o', rationale: undefined, mutatorName: 'plain' },
+            { original: 'o' },
+        ],
+        [
+            'only the tag',
+            { original: undefined, rationale: undefined, mutatorName: 'llm/t' },
+            { tag: 't' },
+        ],
+        [
+            'only the rationale',
+            { original: undefined, rationale: 'r', mutatorName: 'plain' },
+            { rationale: 'r' },
+        ],
+    ] as const)('carries exactly the keys that exist: %s', (_name, over, expected) => {
+        const map = mapFor([entry(over as unknown as Partial<ParsedEntry>)]);
+        const enrichment = correlateEnrichment([mutant({ id: 'm1' })], map);
+        expect(enrichment.get('m1')).toStrictEqual(expected);
+    });
+
     it('handles an entry with absent original/rationale (omits those keys)', () => {
         const map = mapFor([entry({ original: '', rationale: undefined, mutatorName: 'llm/x' })]);
         const enrichment = correlateEnrichment([mutant({ id: 'm1' })], map);

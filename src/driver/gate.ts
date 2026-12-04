@@ -46,6 +46,7 @@ import {
     type DroppedReplacement,
     type LlmMutatorMap,
 } from '../pipeline/llm-map';
+import { compareStrings } from '../compare';
 import { createLlmMutators } from '../mutators/llm-mutator';
 import type { NodeMutator } from '../mutators/index';
 import type { LlmMutatorConfig } from '../config';
@@ -123,21 +124,6 @@ export function gateSwitches(cfg: LlmMutatorConfig): GatePlan {
 }
 
 /**
- * The set of provider names that make NETWORK calls and therefore run the
- * credential check below. The offline `mock` provider is intentionally absent —
- * it needs nothing, so dynamicLLM with `mock` skips the check entirely. NOTE that
- * membership here means "runs the check", NOT "mandates a key":
- * `openai-compatible` is networked but key-OPTIONAL (local servers are key-less),
- * so it passes the check whether or not a key is present (see below).
- */
-const NETWORK_PROVIDERS = new Set<LlmMutatorConfig['provider']>([
-    'anthropic-agent-sdk',
-    'anthropic-api',
-    'openai',
-    'openai-compatible',
-]);
-
-/**
  * Fail FAST if dynamicLLM is enabled with a network provider whose credentials
  * are missing (functional-architecture §6 switch interplay). PURE except that it
  * reads the ambient environment (injectable for tests). Does NOT silently degrade
@@ -174,9 +160,6 @@ export function assertLlmCredentials(
         return;
     }
     const { provider } = cfg;
-    if (!NETWORK_PROVIDERS.has(provider)) {
-        return; // mock — no credentials needed.
-    }
 
     if (provider === 'anthropic-agent-sdk') {
         try {
@@ -214,9 +197,10 @@ export function assertLlmCredentials(
         return;
     }
 
-    // openai-compatible — a local OpenAI-compatible server (LM Studio / vLLM /
-    // llama.cpp) is key-less, so a missing OPENAI_API_KEY is NOT an error. The
-    // provider forwards the key as `Authorization: Bearer` only if one is present.
+    // `mock` (offline, nothing to authenticate) and `openai-compatible` (a local
+    // LM Studio / vLLM / llama.cpp server is key-less, so a missing OPENAI_API_KEY
+    // is NOT an error; the provider forwards the key as `Authorization: Bearer`
+    // only if one is present) fall through: no credentials are required.
 }
 
 /** Injected dependencies for {@link buildLlmMutator} — all bun-mockable. */
@@ -306,12 +290,9 @@ export async function buildLlmMutator(
     const { provider, files, cwd, log, coverageLookup, signal, cache, frozen } = deps;
 
     const isCached = cache === undefined ? undefined : await cachedTargetProbe(cache, cfg);
-    const { targets } = buildProposeTargets(files, cfg, {
-        ...(log === undefined ? {} : { log }),
-        ...(coverageLookup === undefined ? {} : { coverageLookup }),
-        ...(isCached === undefined ? {} : { isCached }),
-        ...(frozen === undefined ? {} : { frozen }),
-    });
+    // Absent optional deps are passed through as `undefined`: every consumer treats
+    // an undefined option exactly like a missing key.
+    const { targets } = buildProposeTargets(files, cfg, { log, coverageLookup, isCached, frozen });
 
     // The cost accumulator lives inside the budgeted provider; the pre-pass reads
     // its snapshot. We reconstruct a thin accumulator view by letting runPrePass
@@ -320,9 +301,9 @@ export async function buildLlmMutator(
     // free, so a paid stop never skips a cached function ranked below it.
     const prePass = await runPrePass(provider, targets, cfg, {
         cost: deps.costAccumulator,
-        ...(log === undefined ? {} : { log }),
-        ...(signal === undefined ? {} : { signal }),
-        ...(isCached === undefined ? {} : { isCached }),
+        log,
+        signal,
+        isCached,
     });
 
     const { map, dropped } = buildLlmMutatorMap(prePass.survivors, cwd);
@@ -331,7 +312,7 @@ export async function buildLlmMutator(
     }
     if (log !== undefined) {
         const byCategory = [...countEntriesByCategory(map)]
-            .toSorted((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))
+            .toSorted((a, b) => b[1] - a[1] || compareStrings(a[0], b[0]))
             .map(([name, n]) => `${name}=${String(n)}`)
             .join(', ');
         const categorySuffix = byCategory.length > 0 ? `; by category: ${byCategory}` : '';

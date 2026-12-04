@@ -175,6 +175,141 @@ describe('readTargetConfig — excludedMutations surfaced (Finding 1)', () => {
     });
 });
 
+describe('SUPPORTED_CONFIG_FILE_NAMES — exact list and order', () => {
+    it('is the Stryker probe order: bare then dotted, .conf then .config, json/js/mjs/cjs', () => {
+        expect(SUPPORTED_CONFIG_FILE_NAMES).toStrictEqual([
+            'stryker.conf.json',
+            'stryker.conf.js',
+            'stryker.conf.mjs',
+            'stryker.conf.cjs',
+            'stryker.config.json',
+            'stryker.config.js',
+            'stryker.config.mjs',
+            'stryker.config.cjs',
+            '.stryker.conf.json',
+            '.stryker.conf.js',
+            '.stryker.conf.mjs',
+            '.stryker.conf.cjs',
+            '.stryker.config.json',
+            '.stryker.config.js',
+            '.stryker.config.mjs',
+            '.stryker.config.cjs',
+        ]);
+    });
+});
+
+describe('resolveConfigFilePath — probing precedence (temp projects)', () => {
+    async function withFiles<T>(
+        names: readonly string[],
+        fn: (projectDir: string) => Promise<T>,
+    ): Promise<T> {
+        const projectDir = await mkdtemp(path.join(tmpdir(), 'stryker-llm-probe-'));
+        try {
+            await Promise.all(names.map(name => writeFile(path.join(projectDir, name), '{}')));
+            return await fn(projectDir);
+        } finally {
+            await rm(projectDir, { recursive: true, force: true });
+        }
+    }
+
+    it.each([
+        // Only the SECOND candidate exists: found, not mistaken for "none".
+        [['stryker.conf.js'], 'stryker.conf.js'],
+        [['stryker.config.json'], 'stryker.config.json'],
+        [['.stryker.config.cjs'], '.stryker.config.cjs'],
+        // The earliest candidate in probe order wins, whatever order they were written.
+        [['stryker.config.json', 'stryker.conf.cjs'], 'stryker.conf.cjs'],
+        [['.stryker.conf.json', 'stryker.config.cjs'], 'stryker.config.cjs'],
+        [['stryker.conf.json', 'stryker.conf.js'], 'stryker.conf.json'],
+    ])('files %j resolve to %s', async (names, winner) => {
+        await withFiles(names, async projectDir => {
+            expect(await resolveConfigFilePath(projectDir)).toBe(path.join(projectDir, winner));
+        });
+    });
+
+    it('resolves an unrelated file name to undefined', async () => {
+        await withFiles(['stryker.json', 'config.json'], async projectDir => {
+            expect(await resolveConfigFilePath(projectDir)).toBeUndefined();
+        });
+    });
+
+    it('names the resolved path in the missing-override error', async () => {
+        await withFiles([], async projectDir => {
+            await expect(resolveConfigFilePath(projectDir, 'nope.json')).rejects.toThrow(
+                new Error(`Config file not found: ${path.join(projectDir, 'nope.json')}`),
+            );
+            const absolute = path.join(projectDir, 'also-nope.json');
+            await expect(resolveConfigFilePath(projectDir, absolute)).rejects.toThrow(
+                new Error(`Config file not found: ${absolute}`),
+            );
+        });
+    });
+});
+
+describe('readTargetConfig — exact error messages (temp projects)', () => {
+    async function readFrom(fileName: string, content: string): Promise<unknown> {
+        const projectDir = await mkdtemp(path.join(tmpdir(), 'stryker-llm-errors-'));
+        try {
+            await writeFile(path.join(projectDir, fileName), content, 'utf8');
+            try {
+                await readTargetConfig(projectDir);
+                return undefined;
+            } catch (error) {
+                return Object.assign(error as Error, { projectDir });
+            }
+        } finally {
+            await rm(projectDir, { recursive: true, force: true });
+        }
+    }
+
+    const messageFor = (error: unknown, tail: (file: string) => string, fileName: string): void => {
+        const { projectDir, message } = error as Error & { projectDir: string };
+        expect(message).toBe(tail(path.join(projectDir, fileName)));
+    };
+
+    it.each([
+        ['a JSON null', 'null'],
+        ['a JSON number', '42'],
+        ['a JSON string', '"x"'],
+    ])('rejects %s as a config file', async (_name, content) => {
+        const error = await readFrom('stryker.config.json', content);
+        messageFor(
+            error,
+            f => `Config file ${f} did not contain a JSON object.`,
+            'stryker.config.json',
+        );
+    });
+
+    it('accepts a JSON array as an object (it is still a JSON object value)', async () => {
+        // Arrays are objects; they carry no llmMutator key so the block is all-defaults.
+        expect(await readFrom('stryker.config.json', '[]')).toBeUndefined();
+    });
+
+    it('rejects a function default export with the exact message', async () => {
+        const error = await readFrom('stryker.config.mjs', 'export default () => ({});\n');
+        messageFor(
+            error,
+            f =>
+                `Config file ${f} exports a function, which is not supported. ` +
+                'Export an options object as the default export instead.',
+            'stryker.config.mjs',
+        );
+    });
+
+    it.each([
+        ['a null default export', 'export default null;\n'],
+        ['a string default export', "export default 'x';\n"],
+        ['no default export', 'export const x = 1;\n'],
+    ])('rejects %s', async (_name, content) => {
+        const error = await readFrom('stryker.config.mjs', content);
+        messageFor(
+            error,
+            f => `Config file ${f} has no default-exported options object.`,
+            'stryker.config.mjs',
+        );
+    });
+});
+
 describe('readTargetConfig — error surfaces', () => {
     it('throws a clear error for a function-exporting config', async () => {
         await expect(readTargetConfig(dir('bad-mjs'))).rejects.toThrow(/function/);

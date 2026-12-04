@@ -59,10 +59,14 @@ import { LLM_CATEGORIES } from './pipeline/classify';
 const LEGACY_NAME = 'llm';
 
 /**
- * Stryker's exact directive regex (`directive-bookkeeper.js`
- * `strykerCommentDirectiveRegex`): groups = type, scope, names, reason.
+ * Stryker's directive regex (`directive-bookkeeper.js`
+ * `strykerCommentDirectiveRegex`) up to and including the name list: groups =
+ * type, scope, names. Stryker's own regex continues with an optional
+ * `: reason` group; it is not needed here (the match is not end-anchored, so it
+ * can neither change these groups nor whether the directive matches) and is
+ * left out.
  */
-const DIRECTIVE_REGEX = /^\s?Stryker (disable|restore)(?: (next-line))? ([a-zA-Z, ]+)(?::(.+)?)?/;
+const DIRECTIVE_REGEX = /^\s?Stryker (disable|restore)(?: (next-line))? ([a-zA-Z, ]+)/;
 
 /** The cheap pre-check: a Stryker directive comment that mentions `llm` at all. */
 const MAYBE_LLM_DIRECTIVE = /^\s?Stryker (?:disable|restore)\b/;
@@ -103,8 +107,8 @@ export function expandLlmDirective(
     }
     const lower = new Set(existing.map(name => name.toLowerCase()));
     const appended = categories.filter(category => !lower.has(category.toLowerCase()));
-    const leading = /^\s*/.exec(names)?.[0] ?? '';
-    const trailing = /\s*$/.exec(names)?.[0] ?? '';
+    const leading = names.slice(0, names.length - names.trimStart().length);
+    const trailing = names.slice(names.trimEnd().length);
     const list = [...existing, ...appended].join(', ');
     const offset =
         value.indexOf('Stryker') +

@@ -201,7 +201,7 @@ function toOptions(acc: Acc, cwd: string): RunOptions {
  * @param cwd The default project dir when no positional is given.
  */
 export function parseArgs(argv: readonly string[], cwd: string): ParseResult {
-    if (argv.length === 0 || argv[0] !== SUBCOMMAND) {
+    if (argv[0] !== SUBCOMMAND) {
         return { ok: false, error: `expected subcommand "run".\n${USAGE}` };
     }
 

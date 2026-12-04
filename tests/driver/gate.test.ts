@@ -17,6 +17,7 @@ import {
     buildLlmMutator,
     gateSwitches,
     MissingCredentialsError,
+    NotImplementedError,
 } from '../../src/driver/gate';
 import { CostAccumulator, MockProvider, ResponseCache } from '../../src/llm/index';
 import { createProvider } from '../../src/llm/factory';
@@ -627,5 +628,220 @@ function classifyC(items, threshold, limit) {
                 expect([...result.map.keys()]).toEqual(['/abs/classify.ts']);
             });
         });
+    });
+});
+
+describe('error classes', () => {
+    it('NotImplementedError carries its name and message', () => {
+        const error = new NotImplementedError('not yet');
+        expect(error).toBeInstanceOf(Error);
+        expect(error.name).toBe('NotImplementedError');
+        expect(error.message).toBe('not yet');
+    });
+
+    it('MissingCredentialsError carries its name, message and provider', () => {
+        const error = new MissingCredentialsError('no key', 'openai');
+        expect(error).toBeInstanceOf(Error);
+        expect(error.name).toBe('MissingCredentialsError');
+        expect(error.message).toBe('no key');
+        expect(error.provider).toBe('openai');
+    });
+});
+
+describe('gateSwitches — both-off warning text', () => {
+    it('is the exact STOCK-Stryker notice', () => {
+        const plan = gateSwitches(
+            config({ heuristics: { enabled: false }, dynamicLLM: { enabled: false } }),
+        );
+        expect(plan.warning).toBe(
+            'Both heuristics and dynamicLLM are disabled: no custom mutators will be injected; ' +
+                'running STOCK Stryker (built-in mutators only).',
+        );
+    });
+});
+
+describe('assertLlmCredentials — exact errors', () => {
+    it.each([
+        [
+            'anthropic-agent-sdk',
+            'dynamicLLM provider "anthropic-agent-sdk" requires CLAUDE_CODE_OAUTH_TOKEN, but none was found in the environment.',
+        ],
+        [
+            'anthropic-api',
+            'dynamicLLM provider "anthropic-api" requires ANTHROPIC_API_KEY, but none was found in the environment.',
+        ],
+        [
+            'openai',
+            'dynamicLLM provider "openai" requires OPENAI_API_KEY, but none was found in the environment.',
+        ],
+    ] as const)('%s: message and provider are exact', (provider, message) => {
+        const cfg = config({ provider, dynamicLLM: { enabled: true } });
+        let caught: unknown;
+        try {
+            assertLlmCredentials(cfg, {});
+        } catch (error) {
+            caught = error;
+        }
+        expect(caught).toBeInstanceOf(MissingCredentialsError);
+        expect((caught as MissingCredentialsError).message).toBe(message);
+        expect((caught as MissingCredentialsError).provider).toBe(provider);
+    });
+
+    it.each([
+        ['anthropic-api', 'ANTHROPIC_API_KEY'],
+        ['openai', 'OPENAI_API_KEY'],
+    ] as const)('%s treats an EMPTY %s as missing', (provider, variable) => {
+        const cfg = config({ provider, dynamicLLM: { enabled: true } });
+        expect(() => assertLlmCredentials(cfg, { [variable]: '' })).toThrow(
+            MissingCredentialsError,
+        );
+    });
+
+    it('a disabled dynamicLLM never throws, even for a network provider with no credentials', () => {
+        const cfg = config({ provider: 'openai', dynamicLLM: { enabled: false } });
+        expect(() => assertLlmCredentials(cfg, {}, false)).not.toThrow();
+    });
+});
+
+describe('buildLlmMutator — dependency pass-through and the pre-pass summary', () => {
+    const FN = `
+function classify(items, threshold) {
+    let count = 0;
+    for (let i = 0; i < items.length - 1; i++) {
+        if (items[i] > threshold && items[i + 1] <= threshold) {
+            count = count + 1;
+        }
+    }
+    return { count: count, ok: count >= 2 };
+}
+`;
+    const input = (): SourceFileInput[] => [{ fileName: '/abs/classify.ts', content: FN }];
+    const cand = (original: string, replacement: string, mutatorTag: string) => ({
+        original,
+        replacement,
+        mutatorTag,
+        rationale: 'r',
+    });
+
+    /** Run the orchestrator over a MockProvider answering `candidates`; returns what it saw. */
+    async function run(
+        candidates: unknown[],
+        extra: Partial<Parameters<typeof buildLlmMutator>[1]> = {},
+    ) {
+        const cfg = config({ provider: 'mock', dynamicLLM: { enabled: true } });
+        const cost = new CostAccumulator();
+        const inner = new MockProvider({ responder: () => ({ candidates }), costUsd: 0 });
+        const dir = await mkdtemp(join(tmpdir(), 'stryker-llm-gate-'));
+        try {
+            const provider = createBudgetedProvider(inner, {
+                cache: new ResponseCache(dir),
+                cost,
+                maxCostUsd: 5,
+                maxLlmCallsPerRun: 500,
+                defaultModel: 'claude-haiku-4-5',
+            });
+            const lines: string[] = [];
+            const result = await buildLlmMutator(cfg, {
+                provider,
+                costAccumulator: cost,
+                files: input(),
+                cwd: '/abs',
+                log: l => lines.push(l),
+                ...extra,
+            });
+            return { result, lines, inner };
+        } finally {
+            await rm(dir, { recursive: true, force: true });
+        }
+    }
+
+    it('with no candidates the summary has no category suffix and zero counts', async () => {
+        const { lines } = await run([]);
+        expect(lines).toContain(
+            'LLM pre-pass: 0 survivor(s) → 0 mutant candidate(s); 0 dropped; ' +
+                'stop=queue-exhausted; cost $0.00 / 1 calls',
+        );
+    });
+
+    it('lists categories by count descending, ties by name ascending, and sums every entry', async () => {
+        // Insertion order is Arithmetic, Number, Comparison: neither the identity nor
+        // the reversal of it is the expected order, so a broken comparator shows.
+        const { result, lines } = await run([
+            cand('count + 1', 'count - 1', 'd'),
+            cand('count >= 2', 'count >= 3', 'a'),
+            cand('count >= 2', 'count >= 4', 'b'),
+            cand('count >= 2', 'count >= 5', 'c'),
+            cand('items[i] > threshold', 'items[i] < threshold', 'e'),
+        ]);
+        expect(lines).toContain(
+            'LLM pre-pass: 5 survivor(s) → 5 mutant candidate(s); 0 dropped; ' +
+                'stop=queue-exhausted; cost $0.00 / 1 calls; ' +
+                'by category: LlmNumber=3, LlmArithmetic=1, LlmComparison=1',
+        );
+        expect(result.droppedLog).toEqual([]);
+    });
+
+    it('counts and returns statement-shaped drops', async () => {
+        const { result, lines } = await run([
+            cand('count >= 2', 'count >= 3', 'a'),
+            cand('count = count + 1', 'if (count) { count = 0; }', 'stmt'),
+        ]);
+        expect(result.droppedLog).toHaveLength(1);
+        expect(result.droppedLog[0]?.replacement).toBe('if (count) { count = 0; }');
+        expect(lines).toContain(
+            'LLM pre-pass: 2 survivor(s) → 1 mutant candidate(s); 1 dropped; ' +
+                'stop=queue-exhausted; cost $0.00 / 1 calls; by category: LlmNumber=1',
+        );
+    });
+
+    it('appends the pre-pass near-equivalent drops after the map-builder drops and counts both', async () => {
+        const { result, lines } = await run([
+            cand('count >= 2', 'count >= 3', 'a'),
+            cand('count >= 2', '(count >= 2)', 'same'),
+            cand('count = count + 1', 'if (count) { count = 0; }', 'stmt'),
+        ]);
+        expect(result.droppedLog.map(d => d.replacement)).toStrictEqual([
+            'if (count) { count = 0; }',
+            '(count >= 2)',
+        ]);
+        expect(result.droppedLog[1]?.reason).toBe(
+            'near-equivalent to original (conservative AST normalization)',
+        );
+        expect(lines).toContain(
+            'LLM pre-pass: 2 survivor(s) → 1 mutant candidate(s); 2 dropped; ' +
+                'stop=queue-exhausted; cost $0.00 / 1 calls; by category: LlmNumber=1',
+        );
+    });
+
+    it('forwards the abort signal to the provider', async () => {
+        const controller = new AbortController();
+        const { inner } = await run([], { signal: controller.signal });
+        expect(inner.calls).toHaveLength(1);
+        expect(inner.calls[0]?.signal).toBe(controller.signal);
+    });
+
+    it('forwards the coverage probe to targeting (and skips the no-signal note)', async () => {
+        const seen: string[] = [];
+        const { lines } = await run([], {
+            coverageLookup: fileName => {
+                seen.push(fileName);
+                return 1;
+            },
+        });
+        expect(seen.length).toBeGreaterThan(0);
+        expect(new Set(seen)).toEqual(new Set(['/abs/classify.ts']));
+        expect(lines.some(l => l.startsWith('note: no coverage signal available'))).toBe(false);
+    });
+
+    it('without a coverage probe, targeting notes the missing signal through the log', async () => {
+        const { lines } = await run([]);
+        expect(lines.some(l => l.startsWith('note: no coverage signal available'))).toBe(true);
+    });
+
+    it('forwards the log sink to the pre-pass and the injected mutators', async () => {
+        const { lines } = await run([cand('count >= 2', 'count >= 3', 'a')]);
+        // Targeting, the pre-pass and the map each log through the one sink.
+        expect(lines.some(l => l.startsWith('Gate1/2:'))).toBe(true);
+        expect(lines.some(l => l.startsWith('stryker-llm:'))).toBe(true);
     });
 });

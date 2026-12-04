@@ -31,6 +31,7 @@
 
 import type { MutantResult } from '@stryker-mutator/api/core';
 
+import { compareStrings } from '../compare';
 import type { CostSnapshot } from '../llm/index';
 import { heuristicMutators, isLlmMutatorName } from '../mutators/index';
 
@@ -146,7 +147,7 @@ function categoryLine(ours: readonly MutantResult[]): string | undefined {
         return undefined;
     }
     const parts = [...totals]
-        .toSorted((a, b) => b[1].total - a[1].total || (a[0] < b[0] ? -1 : 1))
+        .toSorted((a, b) => b[1].total - a[1].total || compareStrings(a[0], b[0]))
         .map(
             ([name, { total, survived }]) =>
                 `${name} ${String(total)}${survived > 0 ? ` (survived ${String(survived)})` : ''}`,
@@ -156,13 +157,11 @@ function categoryLine(ours: readonly MutantResult[]): string | undefined {
 
 /** Stable sort key: fileName, then start line, then start column. */
 function sortKey(a: MutantResult, b: MutantResult): number {
-    if (a.fileName !== b.fileName) {
-        return a.fileName < b.fileName ? -1 : 1;
-    }
-    if (a.location.start.line !== b.location.start.line) {
-        return a.location.start.line - b.location.start.line;
-    }
-    return a.location.start.column - b.location.start.column;
+    return (
+        compareStrings(a.fileName, b.fileName) ||
+        a.location.start.line - b.location.start.line ||
+        a.location.start.column - b.location.start.column
+    );
 }
 
 /** Render one survivor line. */
@@ -199,10 +198,7 @@ export function formatReport(
     const enrichment = options.enrichment;
     const ours = results.filter(r => isOurMutant(r.mutatorName));
 
-    const survived = ours
-        .filter(r => r.status === 'Survived')
-        .slice()
-        .sort(sortKey);
+    const survived = ours.filter(r => r.status === 'Survived').toSorted(sortKey);
 
     const survivorLines = survived.map(r => survivorLine(r, enrichment?.get(r.id)));
     const survivorsText =

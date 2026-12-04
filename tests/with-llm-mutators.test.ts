@@ -9,16 +9,21 @@
  * importers/tests. No Stryker run, no network — `dynamicLLM` stays off throughout.
  */
 
-import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import type { LlmMutatorConfigInput } from '../src/config';
+import type { DynamicPrePassSeams } from '../src/driver/dynamic-prepass';
 import { MissingCredentialsError } from '../src/driver/gate';
 import { withLlmMutators } from '../src/with-llm-mutators';
 import { allMutators } from '../src/instrumenter-registry';
+import { MockProvider } from '../src/llm/index';
+import { heuristicMutators } from '../src/mutators/index';
 import { LLM_MUTATOR_NAMES } from '../src/mutators/llm-mutator';
 import { LLM_CATEGORIES } from '../src/pipeline/classify';
+import { getRuntimeState, resetRuntimeState } from '../src/runtime-state';
 
 let pristine: typeof allMutators = [];
 
@@ -137,6 +142,243 @@ describe('withLlmMutators — heuristics path', () => {
         }
         expect(clean.excludedMutations).toBe(excluded);
         expect(clean.excludedMutations).toEqual(['llm', 'StringLiteral']);
+    });
+});
+
+describe('withLlmMutators — exact notes and the processed marker', () => {
+    const PROCESSED = Symbol.for('@hughescr/stryker-llm-mutator/processed');
+    const HEURISTIC_NAMES = heuristicMutators.map(m => m.name).join(', ');
+
+    it('stamps the returned config with a hidden, read-only marker under a stable global symbol', async () => {
+        const clean = await withLlmMutators({ mutate: ['x'] }, { log: () => {} });
+        expect(Object.getOwnPropertyDescriptor(clean, PROCESSED)).toStrictEqual({
+            value: true,
+            writable: false,
+            enumerable: false,
+            configurable: true,
+        });
+        expect(Object.keys(clean)).toStrictEqual(['mutate']);
+        expect(Object.getOwnPropertySymbols(clean)).toContain(PROCESSED);
+    });
+
+    it('skips parsing and injection for a config that already carries the marker', async () => {
+        const stamped = Object.defineProperty(
+            {
+                mutate: ['x'],
+                llmMutator: { heuristics: { operators: ['NotARealOperator' as never] } },
+            },
+            PROCESSED,
+            { value: true },
+        );
+        const lines: string[] = [];
+        const clean = await withLlmMutators(stamped, { log: line => lines.push(line) });
+        expect(lines).toStrictEqual([]);
+        expect(allMutators.length).toBe(pristine.length);
+        expect('llmMutator' in clean).toBe(false);
+        expect(Object.getOwnPropertyDescriptor(clean, PROCESSED)?.value).toBe(true);
+    });
+
+    it('a heuristics-only run logs exactly the injection line, no warning, no unimplemented note', async () => {
+        const lines: string[] = [];
+        await withLlmMutators({ mutate: ['x'] }, { log: line => lines.push(line) });
+        expect(lines).toStrictEqual([
+            `stryker-llm: injected ${String(heuristicMutators.length)} heuristic mutator(s): ${HEURISTIC_NAMES}`,
+        ]);
+    });
+
+    it('injects the allow-listed operators and names exactly those', async () => {
+        const lines: string[] = [];
+        await withLlmMutators(
+            { llmMutator: { heuristics: { operators: ['AwaitDrop', 'NumberLiteralValue'] } } },
+            { log: line => lines.push(line) },
+        );
+        // Barrel order, not allow-list order.
+        const injected = heuristicMutators
+            .map(m => m.name)
+            .filter(name => name === 'AwaitDrop' || name === 'NumberLiteralValue');
+        expect(lines).toStrictEqual([
+            `stryker-llm: injected 2 heuristic mutator(s): ${injected.join(', ')}`,
+        ]);
+        expect(allMutators.slice(-2).map(m => m.name)).toStrictEqual(injected);
+    });
+
+    it('both switches off: exactly the one warning line and nothing injected', async () => {
+        const lines: string[] = [];
+        await withLlmMutators(
+            { llmMutator: { heuristics: { enabled: false } } },
+            { log: line => lines.push(line) },
+        );
+        expect(lines).toStrictEqual([
+            'stryker-llm: Both heuristics and dynamicLLM are disabled: no custom mutators will be ' +
+                'injected; running STOCK Stryker (built-in mutators only).',
+        ]);
+        expect(allMutators.length).toBe(pristine.length);
+    });
+
+    it('defaults the note sink to console.warn', async () => {
+        const warn = spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            await withLlmMutators({ llmMutator: { heuristics: { enabled: false } } });
+            expect(warn.mock.calls).toStrictEqual([
+                [
+                    'stryker-llm: Both heuristics and dynamicLLM are disabled: no custom mutators will be ' +
+                        'injected; running STOCK Stryker (built-in mutators only).',
+                ],
+            ]);
+        } finally {
+            warn.mockRestore();
+        }
+    });
+
+    it('does not expand excludedMutations of a non-array shape on a dynamicLLM run', async () => {
+        const dir = await mkdtemp(join(tmpdir(), 'stryker-llm-wrapper-'));
+        try {
+            const clean = await withLlmMutators(
+                {
+                    excludedMutations: 'llm' as never,
+                    llmMutator: {
+                        provider: 'mock',
+                        heuristics: { enabled: false },
+                        dynamicLLM: { enabled: true },
+                    },
+                },
+                { log: () => {}, projectDir: dir, seams: noFilesSeams() },
+            );
+            expect(clean.excludedMutations).toBe('llm' as never);
+        } finally {
+            await rm(dir, { recursive: true, force: true });
+        }
+    });
+});
+
+/** Seams for the dynamic path that never touch the network or the disk. */
+function noFilesSeams(candidates: unknown[] = [], costUsd = 0): DynamicPrePassSeams {
+    return {
+        createProvider: () => new MockProvider({ responder: () => ({ candidates }), costUsd }),
+        readSources: () => Promise.resolve([]),
+    };
+}
+
+describe('withLlmMutators — dynamicLLM path with injected seams', () => {
+    const FN = `
+function classify(items, threshold) {
+    let count = 0;
+    for (let i = 0; i < items.length - 1; i++) {
+        if (items[i] > threshold && items[i + 1] <= threshold) {
+            count = count + 1;
+        }
+    }
+    return { count: count, ok: count >= 2 };
+}
+`;
+    const dynamicOnly: { llmMutator: LlmMutatorConfigInput } = {
+        llmMutator: {
+            provider: 'mock',
+            heuristics: { enabled: false },
+            dynamicLLM: { enabled: true },
+        },
+    };
+    let projectDir = '';
+
+    beforeEach(async () => {
+        projectDir = await mkdtemp(join(tmpdir(), 'stryker-llm-wrapper-'));
+    });
+
+    afterEach(async () => {
+        resetRuntimeState();
+        await rm(projectDir, { recursive: true, force: true });
+    });
+
+    const seamsWithFile = (costUsd: number): DynamicPrePassSeams => ({
+        createProvider: () =>
+            new MockProvider({
+                responder: () => ({
+                    candidates: [
+                        {
+                            original: 'count >= 2',
+                            replacement: 'count > 2',
+                            mutatorTag: 'off-by-one',
+                            rationale: 'boundary',
+                        },
+                    ],
+                }),
+                costUsd,
+            }),
+        readSources: () => Promise.resolve([{ fileName: '/abs/classify.ts', content: FN }]),
+    });
+
+    it('runs the pre-pass through the seams, stashes cost + map, and injects the 17 names', async () => {
+        const lines: string[] = [];
+        await withLlmMutators(
+            { mutate: ['x'], ...dynamicOnly },
+            { log: line => lines.push(line), projectDir, seams: seamsWithFile(0.02) },
+        );
+        const state = getRuntimeState();
+        expect(state.cost).toStrictEqual({ totalUsd: 0.02, calls: 1 });
+        expect([...(state.map?.keys() ?? [])]).toStrictEqual(['/abs/classify.ts']);
+
+        const own = lines.filter(l => l.startsWith('stryker-llm:'));
+        expect(own.slice(-2)).toStrictEqual([
+            `stryker-llm: injected ${String(LLM_MUTATOR_NAMES.length)} LLM mutator name(s): ` +
+                `llm (wildcard), ${LLM_MUTATOR_NAMES.slice(1).join(', ')}`,
+            'stryker-llm: LLM pre-pass cost $0.02 / 1 calls',
+        ]);
+        // The pre-pass's own log lines flow through the same sink.
+        expect(lines.some(l => l.startsWith('LLM pre-pass:'))).toBe(true);
+        expect(lines.some(l => l.startsWith('WARNING'))).toBe(false);
+        // Heuristics are off, so nothing is injected (or announced) on their behalf.
+        expect(lines.some(l => l.includes('heuristic mutator'))).toBe(false);
+    });
+
+    it('hands the project dir to source reading', async () => {
+        const reads: [string, readonly string[] | undefined][] = [];
+        await withLlmMutators(dynamicOnly, {
+            log: () => {},
+            projectDir,
+            seams: {
+                ...noFilesSeams(),
+                readSources: (dir, patterns) => {
+                    reads.push([dir, patterns]);
+                    return Promise.resolve([]);
+                },
+            },
+        });
+        expect(reads).toStrictEqual([[projectDir, undefined]]);
+    });
+
+    it('injects with augment semantics: built-ins stay registered', async () => {
+        await withLlmMutators(dynamicOnly, { log: () => {}, projectDir, seams: noFilesSeams() });
+        expect(allMutators.slice(0, pristine.length)).toStrictEqual(pristine);
+        expect(allMutators.slice(pristine.length).map(m => m.name)).toStrictEqual([
+            ...LLM_MUTATOR_NAMES,
+        ]);
+    });
+
+    it('the frozen notice appears once for a frozen config', async () => {
+        const lines: string[] = [];
+        await withLlmMutators(
+            {
+                llmMutator: {
+                    ...dynamicOnly.llmMutator,
+                    dynamicLLM: { enabled: true, frozen: true },
+                },
+            },
+            { log: line => lines.push(line), projectDir, seams: noFilesSeams() },
+        );
+        expect(lines.filter(l => l.includes('frozen-set mode (cache-only)'))).toStrictEqual([
+            'stryker-llm: frozen-set mode (cache-only): re-scoring only already-cached ' +
+                'LLM proposals; cache misses yield no mutant — deterministic re-score.',
+        ]);
+    });
+
+    it('has no frozen notice for a non-frozen config', async () => {
+        const lines: string[] = [];
+        await withLlmMutators(dynamicOnly, {
+            log: line => lines.push(line),
+            projectDir,
+            seams: noFilesSeams(),
+        });
+        expect(lines.some(l => l.includes('frozen'))).toBe(false);
     });
 });
 

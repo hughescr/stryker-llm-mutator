@@ -1,0 +1,126 @@
+/*
+ * The dynamic-LLM PRE-PASS step shared by the `stryker-llm` CLI driver
+ * (`execute.ts`) and the `withLlmMutators(...)` config wrapper
+ * (`with-llm-mutators.ts`): effective-frozen resolution → credential fail-fast →
+ * budgeted provider → mutate-glob source read → `buildLlmMutator`. One
+ * implementation, so the two entry paths cannot drift.
+ *
+ * It imports NO Stryker core (the CLI's `run.ts` is the only module that does), so
+ * it is fully unit-testable under `bun test`; the two side-effecting dependencies
+ * (provider construction, source reading) are injectable seams that default to the
+ * real implementations.
+ */
+
+import { resolve } from 'node:path';
+
+import type { LlmMutatorConfig } from '../config';
+import { type CostSnapshot, CostAccumulator, type LLMProvider, ResponseCache } from '../llm/index';
+import { createProvider } from '../llm/factory';
+import { createBudgetedProvider } from '../pipeline/budgeted-provider';
+import type { SourceFileInput } from '../pipeline/targeting';
+import { assertLlmCredentials, buildLlmMutator, type BuildLlmMutatorResult } from './gate';
+import { readMutateSources } from './read-sources';
+
+/** The notice logged when a run is frozen (cache-only). */
+export const FROZEN_MODE_LINE =
+    'stryker-llm: frozen-set mode (cache-only): re-scoring only already-cached ' +
+    'LLM proposals; cache misses yield no mutant — deterministic re-score.';
+
+/**
+ * Resolve the EFFECTIVE frozen flag. FROZEN-SET / CI-gating mode: `--frozen`
+ * (CLI) overrides the config's `dynamicLLM.frozen`; when the override is absent the
+ * config value stands (so a config `frozen: true` still takes effect). A frozen
+ * run never calls the provider, so it needs no credentials — the credential check
+ * is given this EFFECTIVE value (the config alone would miss the CLI override).
+ */
+export function resolveFrozen(override: boolean | undefined, config: LlmMutatorConfig): boolean {
+    return override ?? config.dynamicLLM.frozen;
+}
+
+/** The pre-pass cost line the CLI and the wrapper both log once the pre-pass is done. */
+export function prePassCostLine(cost: CostSnapshot): string {
+    return (
+        `stryker-llm: LLM pre-pass cost $${cost.totalUsd.toFixed(2)} / ` +
+        `${String(cost.calls)} calls`
+    );
+}
+
+/** Everything {@link runDynamicPrePass} needs. */
+export interface DynamicPrePassInput {
+    /** The parsed config (dynamicLLM must be enabled by the caller's gate). */
+    config: LlmMutatorConfig;
+    /** The project root: `mutate` globs, the cache dir and absolute fileNames resolve against it. */
+    projectDir: string;
+    /** The resolved Stryker `mutate` globs, or `undefined`/empty for the default set. */
+    mutate: readonly string[] | undefined;
+    /** The CLI `--frozen` override, or `undefined` to let `config.dynamicLLM.frozen` stand. */
+    frozen: boolean | undefined;
+    /** Note sink (budget notes, targeting notes, the frozen notice). */
+    log: (line: string) => void;
+    /** The ambient environment for the credential check (defaults to `process.env`). */
+    env?: Record<string, string | undefined>;
+}
+
+/** The injectable side-effecting dependencies of {@link runDynamicPrePass}. */
+export interface DynamicPrePassSeams {
+    /** Construct the (un-budgeted) provider the config selects. */
+    createProvider: (config: LlmMutatorConfig) => LLMProvider;
+    /** Read the `mutate`-glob sources. */
+    readSources: (
+        projectDir: string,
+        patterns: readonly string[] | undefined,
+    ) => Promise<SourceFileInput[]>;
+}
+
+const REAL_SEAMS: DynamicPrePassSeams = {
+    createProvider,
+    readSources: readMutateSources,
+};
+
+/**
+ * Run the dynamic-LLM pre-pass and return the injected mutators, the map and the
+ * cost snapshot. The credential check runs FIRST, so missing credentials surface as
+ * a `MissingCredentialsError` before any provider is constructed; a frozen run
+ * (effective value, see {@link resolveFrozen}) skips it and runs the budgeted
+ * provider CACHE-ONLY — a cache miss yields no mutant (no network), a
+ * deterministic, free re-score of the already-cached proposals.
+ */
+export async function runDynamicPrePass(
+    input: DynamicPrePassInput,
+    seams: DynamicPrePassSeams = REAL_SEAMS,
+): Promise<BuildLlmMutatorResult> {
+    const { config, projectDir, mutate, log, env = process.env } = input;
+    const frozen = resolveFrozen(input.frozen, config);
+    assertLlmCredentials(config, env, frozen);
+
+    // Construct the provider, wrap it with cache + cost + budget enforcement, read
+    // the mutate-glob sources, and run the async pre-pass → precomputed map → the 17
+    // injected LLM mutators (the seam invariant: all LLM work is the pre-pass; the
+    // injected mutators are synchronous).
+    const cost = new CostAccumulator();
+    const cache = new ResponseCache(resolve(projectDir, config.cacheDir));
+    const provider = createBudgetedProvider(seams.createProvider(config), {
+        cache,
+        cost,
+        maxCostUsd: config.dynamicLLM.budget.maxCostUsd,
+        maxLlmCallsPerRun: config.dynamicLLM.budget.maxLlmCallsPerRun,
+        defaultModel: config.model,
+        log,
+        cacheOnly: frozen,
+    });
+    if (frozen) {
+        log(FROZEN_MODE_LINE);
+    }
+    const files = await seams.readSources(projectDir, mutate);
+    // `cache` + `frozen` drive MONOTONE targeting: every already-cached function is
+    // always (freely) re-proposed; the caps bound only the new, paid ones.
+    return buildLlmMutator(config, {
+        provider,
+        costAccumulator: cost,
+        files,
+        cwd: resolve(projectDir),
+        log,
+        cache,
+        frozen,
+    });
+}
