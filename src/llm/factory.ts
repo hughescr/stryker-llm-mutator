@@ -25,7 +25,10 @@
  * clear {@link NotImplementedError} (it arrives in M5).
  */
 
-import { AnthropicAgentProvider } from './anthropic-agent-provider';
+import {
+    AnthropicAgentProvider,
+    type AnthropicAgentProviderOptions,
+} from './anthropic-agent-provider';
 import { MockProvider } from './mock-provider';
 import { OpenAiCompatibleProvider } from './openai-compatible-provider';
 import { NotImplementedError } from '../driver/gate';
@@ -50,10 +53,22 @@ import type { LlmMutatorConfig } from '../config';
  *
  * @param config The parsed `llmMutator` config (reads `provider` + `model` plus
  *   the `openAi*` knobs for the OpenAI-compatible path).
+ * @param deps Optional injection points, all defaulting to the real thing: `env`
+ *   (the ambient environment, `process.env`) and the live-call seams `queryFn`
+ *   (Agent SDK `query`) and `fetchImpl` (`fetch`). Production passes none; tests
+ *   inject fakes so the wiring is observable without any network call.
  * @returns The constructed provider.
  * @throws NotImplementedError for `anthropic-api` (not yet implemented).
  */
-export function createProvider(config: LlmMutatorConfig): LLMProvider {
+export function createProvider(
+    config: LlmMutatorConfig,
+    deps: {
+        env?: Record<string, string | undefined>;
+        queryFn?: AnthropicAgentProviderOptions['queryFn'];
+        fetchImpl?: typeof fetch;
+    } = {},
+): LLMProvider {
+    const { env = process.env, queryFn, fetchImpl } = deps;
     switch (config.provider) {
         case 'anthropic-agent-sdk':
             // Production keeps the SDK's schema-native emit/validate loop so the
@@ -65,6 +80,8 @@ export function createProvider(config: LlmMutatorConfig): LLMProvider {
                 model: config.model,
                 thinking: { type: 'disabled' },
                 outputMode: 'json_schema',
+                env,
+                queryFn,
             });
         case 'mock':
             return new MockProvider();
@@ -76,9 +93,10 @@ export function createProvider(config: LlmMutatorConfig): LLMProvider {
                 baseUrl: config.openAiBaseUrl,
                 model: config.model,
                 jsonMode: config.openAiJsonMode,
-                apiKey: process.env.OPENAI_API_KEY,
+                apiKey: env.OPENAI_API_KEY,
                 pricing: config.openAiPricing,
                 providerLabel: 'openai',
+                fetchImpl,
             });
         case 'openai-compatible':
             // Any local OpenAI-compatible server (LM Studio / vLLM / llama.cpp):
@@ -88,9 +106,10 @@ export function createProvider(config: LlmMutatorConfig): LLMProvider {
                 baseUrl: config.openAiBaseUrl,
                 model: config.model,
                 jsonMode: config.openAiJsonMode,
-                apiKey: process.env.OPENAI_API_KEY ?? undefined,
+                apiKey: env.OPENAI_API_KEY,
                 pricing: config.openAiPricing,
                 providerLabel: 'openai-compatible',
+                fetchImpl,
             });
         case 'anthropic-api':
             throw new NotImplementedError(

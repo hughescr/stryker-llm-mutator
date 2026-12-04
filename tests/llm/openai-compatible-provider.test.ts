@@ -44,6 +44,9 @@ const summarySchema: JsonSchema = {
     },
 };
 
+/** An instant stand-in for the retry backoff sleep, so no test ever waits. */
+const noSleep = (): Promise<void> => Promise.resolve();
+
 /** A single recorded fetch invocation: the resolved URL and the request init. */
 interface FetchCall {
     url: string;
@@ -445,6 +448,7 @@ describe('OpenAiCompatibleProvider.generate (transport)', () => {
             model: MODEL,
             fetchImpl,
             maxRetries: 2,
+            sleepImpl: noSleep,
         });
         try {
             await provider.generate({ prompt: 'p', schema: numberSchema });
@@ -512,6 +516,7 @@ describe('OpenAiCompatibleProvider.generate (transport)', () => {
             model: MODEL,
             fetchImpl,
             maxRetries: 2,
+            sleepImpl: noSleep,
         });
         const result = await provider.generate({ prompt: 'p', schema: numberSchema });
         expect(result.value).toEqual({ x: 7 });
@@ -529,6 +534,7 @@ describe('OpenAiCompatibleProvider.generate (transport)', () => {
             model: MODEL,
             fetchImpl,
             maxRetries: 1,
+            sleepImpl: noSleep,
         });
         try {
             await provider.generate({ prompt: 'p', schema: numberSchema });

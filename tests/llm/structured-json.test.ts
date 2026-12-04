@@ -86,6 +86,95 @@ describe('extractJsonObject', () => {
     });
 });
 
+/** Run `fn`, returning the AgentProviderError it threw (failing the test if it did not throw one). */
+function thrownAgentError(fn: () => unknown): AgentProviderError {
+    try {
+        fn();
+    } catch (error) {
+        expect(error).toBeInstanceOf(AgentProviderError);
+        return error as AgentProviderError;
+    }
+    throw new Error('expected the call to throw an AgentProviderError');
+}
+
+describe('extractJsonObject exact failures', () => {
+    it('reports a missing object with its message, subtype and zero cost', () => {
+        const error = thrownAgentError(() => extractJsonObject('just prose'));
+        expect(error.message).toBe(
+            'AnthropicAgentProvider: prompt-mode output contained no JSON object.',
+        );
+        expect(error.subtype).toBe('prompt_parse_failed');
+        expect(error.costUsd).toBe(0);
+    });
+
+    it('reports unbalanced braces with their own message, subtype and zero cost', () => {
+        const error = thrownAgentError(() => extractJsonObject('{"a": {"b": 1}'));
+        expect(error.message).toBe(
+            'AnthropicAgentProvider: prompt-mode output had no balanced top-level JSON object.',
+        );
+        expect(error.subtype).toBe('prompt_parse_failed');
+        expect(error.costUsd).toBe(0);
+    });
+
+    it('reports a balanced but malformed slice with the parser message appended', () => {
+        const error = thrownAgentError(() => extractJsonObject("{a: 'b'}"));
+        let parserMessage = '';
+        try {
+            JSON.parse("{a: 'b'}");
+        } catch (parserError) {
+            parserMessage = (parserError as Error).message;
+        }
+        expect(parserMessage).not.toBe('');
+        expect(error.message).toBe(
+            `AnthropicAgentProvider: prompt-mode JSON did not parse: ${parserMessage}`,
+        );
+        expect(error.subtype).toBe('prompt_parse_failed');
+        expect(error.costUsd).toBe(0);
+    });
+
+    it('treats an empty object as balanced', () => {
+        expect(extractJsonObject('{}')).toEqual({});
+    });
+});
+
+describe('extractJsonObject scanning', () => {
+    it.each([
+        ['an escaped quote inside a string', '{"s":"a\\"b","t":"}"}', { s: 'a"b', t: '}' }],
+        [
+            'an escaped backslash before the closing quote',
+            '{"s":"a\\\\","t":"}"}',
+            { s: 'a\\', t: '}' },
+        ],
+        ['a brace-bearing string after an escape', '{"s":"\\n{","t":1}', { s: '\n{', t: 1 }],
+        ['text after the object', '{"a":1} trailing {"b":2}', { a: 1 }],
+        [
+            'an object whose last char is the very last char of the text',
+            'x{"a":{"b":2}}',
+            { a: { b: 2 } },
+        ],
+        ['a closing fence glued to the object', '{"a":1}```', { a: 1 }],
+        ['an opening fence glued to the object', '```{"a":1}\n```', { a: 1 }],
+        ['a fence marker inside a string value', '{"s":"x```y"}', { s: 'x```y' }],
+    ])('extracts %s', (_name, text, expected) => {
+        expect(extractJsonObject(text)).toEqual(expected);
+    });
+
+    it('ignores a stray backslash outside any string rather than escaping the next char', () => {
+        // Outside a string the backslash is NOT an escape: the quote after it still opens
+        // a string, so the braces never balance (instead of the slice reaching the parser).
+        const error = thrownAgentError(() => extractJsonObject('{\\"a\\":1}'));
+        expect(error.message).toBe(
+            'AnthropicAgentProvider: prompt-mode output had no balanced top-level JSON object.',
+        );
+    });
+
+    it('slices from the first brace so prose before it never reaches the parser', () => {
+        expect(extractJsonObject('prefix } text {"a":[{"b":1}]} suffix')).toEqual({
+            a: [{ b: 1 }],
+        });
+    });
+});
+
 describe('validateAgainstSchema', () => {
     const schema: JsonSchema = {
         type: 'object',
@@ -145,6 +234,128 @@ describe('validateAgainstSchema', () => {
     it('passes through extra (non-array) properties without altering them', () => {
         const value = { candidates: [], note: 'kept' };
         expect(validateAgainstSchema(value, schema)).toEqual({ candidates: [], note: 'kept' });
+    });
+});
+
+describe('validateAgainstSchema required-key and item rules', () => {
+    const arraySchema = (extra: Record<string, unknown>): JsonSchema => ({
+        type: 'object',
+        properties: { list: { type: 'array', items: { type: 'object', ...extra } } },
+    });
+
+    it('requires EVERY listed key, not just one of them', () => {
+        const s: JsonSchema = { type: 'object', required: ['a', 'b'] };
+        expect(validateAgainstSchema({ a: 1 }, s)).toBeUndefined();
+        expect(validateAgainstSchema({ b: 1 }, s)).toBeUndefined();
+        expect(validateAgainstSchema({ a: 1, b: 2 }, s)).toEqual({ a: 1, b: 2 });
+    });
+
+    it('rejects a non-string entry in required even when the value has that key', () => {
+        const s: JsonSchema = { type: 'object', required: [0] };
+        expect(validateAgainstSchema({ '0': 'present' }, s)).toBeUndefined();
+    });
+
+    it('imposes no key requirement when the schema has no required array', () => {
+        const value = { a: 1 };
+        expect(validateAgainstSchema(value, { type: 'object' })).toBe(value);
+        expect(validateAgainstSchema(value, { type: 'object', required: 'a' })).toBe(value);
+    });
+
+    it('leaves an absent or malformed non-required array property untouched', () => {
+        const s: JsonSchema = {
+            type: 'object',
+            required: ['other'],
+            properties: { other: { type: 'string' }, list: { type: 'array' } },
+        };
+        expect(validateAgainstSchema({ other: 'x', list: 'oops' }, s)).toEqual({
+            other: 'x',
+            list: 'oops',
+        });
+        expect(validateAgainstSchema({ other: 'x' }, s)).toEqual({ other: 'x' });
+    });
+
+    it('does not fail a missing array property when the schema has no required array', () => {
+        const s: JsonSchema = { type: 'object', properties: { list: { type: 'array' } } };
+        expect(validateAgainstSchema({}, s)).toEqual({});
+    });
+
+    it('fails a required array property that is absent', () => {
+        const s: JsonSchema = {
+            type: 'object',
+            required: ['list'],
+            properties: { list: { type: 'array' } },
+        };
+        expect(validateAgainstSchema({ list: 1 }, s)).toBeUndefined();
+    });
+
+    it('keeps array items untouched when the array property declares no items schema', () => {
+        const s: JsonSchema = { type: 'object', properties: { list: { type: 'array' } } };
+        expect(validateAgainstSchema({ list: [1, 'x', null] }, s)).toEqual({
+            list: [1, 'x', null],
+        });
+    });
+
+    it('does not filter items of a non-object items schema', () => {
+        const s: JsonSchema = {
+            type: 'object',
+            properties: { list: { type: 'array', items: { type: 'string' } } },
+        };
+        expect(validateAgainstSchema({ list: [1, 'x'] }, s)).toEqual({ list: [1, 'x'] });
+    });
+
+    it('drops an item that lacks a required key even when that key is not a string type', () => {
+        const s = arraySchema({ required: ['n'], properties: { n: { type: 'number' } } });
+        expect(validateAgainstSchema({ list: [{ n: 1 }, {}, { m: 2 }] }, s)).toEqual({
+            list: [{ n: 1 }],
+        });
+    });
+
+    it('does not type-check required item keys that are not declared strings', () => {
+        const s = arraySchema({ required: ['n', 'u'], properties: { n: { type: 'number' } } });
+        expect(validateAgainstSchema({ list: [{ n: 'text', u: 5 }] }, s)).toEqual({
+            list: [{ n: 'text', u: 5 }],
+        });
+    });
+
+    it('drops an item whose declared-string key holds a non-string', () => {
+        const s = arraySchema({ required: ['s'], properties: { s: { type: 'string' } } });
+        expect(validateAgainstSchema({ list: [{ s: 'ok' }, { s: 3 }] }, s)).toEqual({
+            list: [{ s: 'ok' }],
+        });
+    });
+
+    it('keeps required-key-only items when the items schema declares no properties', () => {
+        const s = arraySchema({ required: ['a'] });
+        expect(validateAgainstSchema({ list: [{ a: 1 }, { b: 1 }] }, s)).toEqual({
+            list: [{ a: 1 }],
+        });
+    });
+
+    it('keeps any object item when the items schema declares properties but no required list', () => {
+        const s = arraySchema({ properties: { s: { type: 'string' } } });
+        expect(validateAgainstSchema({ list: [{}, { s: 1 }] }, s)).toEqual({
+            list: [{}, { s: 1 }],
+        });
+    });
+
+    it('rejects an array or null item against an object items schema', () => {
+        const s = arraySchema({});
+        expect(validateAgainstSchema({ list: [[1], null, { ok: true }] }, s)).toEqual({
+            list: [{ ok: true }],
+        });
+    });
+
+    it('returns the value as-is (same reference) when the schema declares no properties', () => {
+        const value = { a: 1 };
+        expect(validateAgainstSchema(value, { type: 'object', required: ['a'] })).toBe(value);
+    });
+
+    it('does not mutate the input and returns a copy when it filters', () => {
+        const s = arraySchema({ required: ['s'] });
+        const value = { list: [{ s: 1 }, {}] };
+        const out = validateAgainstSchema(value, s);
+        expect(out).toEqual({ list: [{ s: 1 }] });
+        expect(value.list).toHaveLength(2);
     });
 });
 

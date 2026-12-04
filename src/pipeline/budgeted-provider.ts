@@ -171,12 +171,14 @@ export function createBudgetedProvider(
             const result = await inner.generate<T>(request);
             cost.add(result.costUsd);
 
+            // `rawText` / `meta` may be undefined; the cache's JSON serialization drops
+            // undefined fields, so the stored entry omits them exactly as before.
             const entry: CacheEntry<T> = {
                 value: result.value,
                 costUsd: result.costUsd,
                 model: result.model,
-                ...(result.rawText === undefined ? {} : { rawText: result.rawText }),
-                ...(request.cacheMeta === undefined ? {} : { meta: request.cacheMeta }),
+                rawText: result.rawText,
+                meta: request.cacheMeta,
             };
             await cache.set<T>(key, entry);
 

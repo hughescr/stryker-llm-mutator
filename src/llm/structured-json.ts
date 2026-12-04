@@ -67,17 +67,28 @@ export function buildPromptModePrompt(basePrompt: string, schema: JsonSchema): s
     return `${basePrompt}\n\n${PROMPT_MODE_DIRECTIVE}\n${JSON.stringify(schema)}`;
 }
 
-/** Opening/closing markdown code-fence pattern stripped before JSON extraction. */
-const FENCE_OPEN = /^\s*```(?:json)?\s*\n?/i;
-const FENCE_CLOSE = /\n?\s*```\s*$/i;
+/** `JSON.parse` one balanced `{...}` slice, raising `prompt_parse_failed` if it is malformed. */
+function parseObjectSlice(slice: string): unknown {
+    try {
+        return JSON.parse(slice);
+    } catch (error) {
+        // `JSON.parse` only ever throws a SyntaxError (an Error).
+        throw new AgentProviderError(
+            `AnthropicAgentProvider: prompt-mode JSON did not parse: ${(error as Error).message}`,
+            'prompt_parse_failed',
+            0,
+        );
+    }
+}
 
 /**
  * Extract the first balanced top-level JSON OBJECT from arbitrary model text and
  * `JSON.parse` it. PURE and OFFLINE so the fenced / unfenced / prose-wrapped /
  * malformed cases are unit-testable without `query()`:
- * - strips a leading ```json / ``` fence and its trailing ``` when present;
- * - scans for the first `{`, then walks forward tracking brace depth (ignoring
- *   braces inside JSON strings, honoring `\`-escapes) to find the MATCHING `}`;
+ * - scans for the first `{` (so a leading ```json fence or any prose before the
+ *   object, and a trailing ``` fence or prose after it, are simply never read);
+ * - walks forward tracking brace depth (ignoring braces inside JSON strings,
+ *   honoring `\`-escapes) to find the MATCHING `}`;
  * - `JSON.parse`s exactly that `{...}` slice.
  *
  * Throws {@link AgentProviderError} (`prompt_parse_failed`) when there is no
@@ -85,8 +96,7 @@ const FENCE_CLOSE = /\n?\s*```\s*$/i;
  * as a parse failure and retries / surfaces it.
  */
 export function extractJsonObject(text: string): unknown {
-    const unfenced = text.replace(FENCE_OPEN, '').replace(FENCE_CLOSE, '');
-    const start = unfenced.indexOf('{');
+    const start = text.indexOf('{');
     if (start === -1) {
         throw new AgentProviderError(
             'AnthropicAgentProvider: prompt-mode output contained no JSON object.',
@@ -95,12 +105,11 @@ export function extractJsonObject(text: string): unknown {
         );
     }
 
+    const body = text.slice(start);
     let depth = 0;
     let inString = false;
     let escaped = false;
-    let end = -1;
-    for (let i = start; i < unfenced.length; i++) {
-        const ch = unfenced[i];
+    for (const [i, ch] of body.split('').entries()) {
         if (escaped) {
             escaped = false;
             continue;
@@ -123,32 +132,16 @@ export function extractJsonObject(text: string): unknown {
         } else if (ch === '}') {
             depth -= 1;
             if (depth === 0) {
-                end = i;
-                break;
+                return parseObjectSlice(body.slice(0, i + 1));
             }
         }
     }
 
-    if (end === -1) {
-        throw new AgentProviderError(
-            'AnthropicAgentProvider: prompt-mode output had no balanced top-level JSON object.',
-            'prompt_parse_failed',
-            0,
-        );
-    }
-
-    const slice = unfenced.slice(start, end + 1);
-    try {
-        return JSON.parse(slice);
-    } catch (error) {
-        throw new AgentProviderError(
-            `AnthropicAgentProvider: prompt-mode JSON did not parse: ${
-                error instanceof Error ? error.message : String(error)
-            }`,
-            'prompt_parse_failed',
-            0,
-        );
-    }
+    throw new AgentProviderError(
+        'AnthropicAgentProvider: prompt-mode output had no balanced top-level JSON object.',
+        'prompt_parse_failed',
+        0,
+    );
 }
 
 /** A schema fragment as our small validator reads it (object/array/string shapes). */
@@ -192,10 +185,8 @@ function itemConforms(item: unknown, itemSchema: SchemaShape | undefined): boole
     if (props === undefined || !Array.isArray(itemSchema.required)) {
         return true;
     }
-    for (const key of itemSchema.required) {
-        if (typeof key !== 'string') {
-            continue;
-        }
+    // hasRequiredKeys above already rejected any non-string entry, so each key is a string.
+    for (const key of itemSchema.required as string[]) {
         if (props[key]?.type === 'string' && typeof item[key] !== 'string') {
             return false;
         }
@@ -238,7 +229,6 @@ export function validateAgainstSchema(value: unknown, schema: JsonSchema): unkno
     }
 
     const out: Record<string, unknown> = { ...value };
-    const required = Array.isArray(shape.required) ? shape.required : [];
     for (const [key, propSchema] of Object.entries(props)) {
         if (propSchema.type !== 'array') {
             continue;
@@ -246,7 +236,7 @@ export function validateAgainstSchema(value: unknown, schema: JsonSchema): unkno
         if (Array.isArray(out[key])) {
             // Drop array items that fail their `items` sub-schema; keep the rest.
             out[key] = (out[key] as unknown[]).filter(item => itemConforms(item, propSchema.items));
-        } else if (required.includes(key)) {
+        } else if (Array.isArray(shape.required) && shape.required.includes(key)) {
             // A required array property that is missing or not an array is a hard
             // failure (treated as a parse failure by the prompt path); a
             // non-required malformed array property is left untouched.

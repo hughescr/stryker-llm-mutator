@@ -190,7 +190,12 @@ describe('AnthropicAgentProvider', () => {
     });
 
     it('rejects an already-aborted request before any network call', async () => {
-        const provider = new AnthropicAgentProvider({ env: { CLAUDE_CODE_OAUTH_TOKEN: 'tok' } });
+        const provider = new AnthropicAgentProvider({
+            env: { CLAUDE_CODE_OAUTH_TOKEN: 'tok' },
+            queryFn: () => {
+                throw new Error('query must not be reached for an aborted request');
+            },
+        });
         const controller = new AbortController();
         controller.abort();
         await expect(

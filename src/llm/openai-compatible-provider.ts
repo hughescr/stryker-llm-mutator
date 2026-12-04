@@ -120,6 +120,12 @@ export interface OpenAiCompatibleProviderOptions {
      * tests pass a fake that returns canned `Response`s and never opens a socket.
      */
     fetchImpl?: typeof fetch;
+    /**
+     * The sleep used for the linear backoff between transport retries. DEFAULT a
+     * real `setTimeout`-based {@link sleep}. INJECTED so offline tests record the
+     * requested delays and never wait.
+     */
+    sleepImpl?: (ms: number) => Promise<void>;
     /** Per-request timeout in milliseconds. DEFAULT {@link DEFAULT_TIMEOUT_MS}. */
     timeoutMs?: number;
     /**
@@ -165,12 +171,13 @@ function asNumber(value: unknown): number | undefined {
  */
 export function resolveChatCompletionsUrl(baseUrl: string): string {
     const trimmed = baseUrl.replace(/\/+$/, '');
-    const path = new URL(trimmed).pathname.replace(/\/+$/, '');
-    if (path === '' || path === '/') {
+    // `trimmed` has no trailing slash, so the only pathname that ends in one is the bare host's "/".
+    const { pathname } = new URL(trimmed);
+    if (pathname === '/') {
         // Bare host with no path → add both the default version segment and endpoint.
         return `${trimmed}/v1/chat/completions`;
     }
-    if (path.endsWith('/chat/completions')) {
+    if (pathname.endsWith('/chat/completions')) {
         // Already a full endpoint → idempotent.
         return trimmed;
     }
@@ -308,17 +315,22 @@ export class OpenAiCompatibleProvider implements LLMProvider {
     readonly #jsonMode: boolean;
     readonly #pricing?: { inputPerMTok: number; outputPerMTok: number };
     readonly #fetchImpl: typeof fetch;
+    readonly #sleep: (ms: number) => Promise<void>;
     readonly #timeoutMs: number;
     readonly #maxRetries: number;
     readonly #temperature: number;
 
     constructor(options: OpenAiCompatibleProviderOptions) {
+        // Destructuring defaults (not `??`): a `??` -> `&&` mutant would otherwise route
+        // a test's injected fake onto the live network / real timers.
+        const { fetchImpl = globalThis.fetch, sleepImpl = sleep } = options;
         this.#url = resolveChatCompletionsUrl(options.baseUrl);
         this.#model = options.model;
         this.#apiKey = options.apiKey;
         this.#jsonMode = options.jsonMode ?? true;
         this.#pricing = options.pricing;
-        this.#fetchImpl = options.fetchImpl ?? globalThis.fetch;
+        this.#fetchImpl = fetchImpl;
+        this.#sleep = sleepImpl;
         this.#timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
         this.#maxRetries = options.maxRetries ?? DEFAULT_MAX_RETRIES;
         this.#temperature = options.temperature ?? DEFAULT_TEMPERATURE;
@@ -357,6 +369,7 @@ export class OpenAiCompatibleProvider implements LLMProvider {
             temperature: this.#temperature,
         });
 
+        // Stryker disable next-line StringLiteral: placeholder only; both loop iterations assign it (or return/throw) before it is ever read.
         let lastFailure = '';
         // One initial attempt + one retry on a LOCAL parse/validate miss, exactly
         // like the Anthropic prompt-mode loop. (Transport 429/5xx/network retries
@@ -401,6 +414,18 @@ export class OpenAiCompatibleProvider implements LLMProvider {
             'openai_parse_failed',
             0,
         );
+    }
+
+    /**
+     * Wait a small linear backoff before the next retry attempt —
+     * `RETRY_BACKOFF_MS * (attempt + 1)` — but only when another attempt remains
+     * (no sleep after the final attempt).
+     */
+    async #backoff(attempt: number): Promise<void> {
+        if (attempt >= this.#maxRetries) {
+            return;
+        }
+        await this.#sleep(RETRY_BACKOFF_MS * (attempt + 1));
     }
 
     /**
@@ -451,7 +476,7 @@ export class OpenAiCompatibleProvider implements LLMProvider {
                     0,
                 );
                 // eslint-disable-next-line no-await-in-loop -- sequential backoff between attempts.
-                await backoff(attempt, this.#maxRetries);
+                await this.#backoff(attempt);
                 continue;
             }
 
@@ -468,7 +493,7 @@ export class OpenAiCompatibleProvider implements LLMProvider {
                     0,
                 );
                 // eslint-disable-next-line no-await-in-loop -- sequential backoff between attempts.
-                await backoff(attempt, this.#maxRetries);
+                await this.#backoff(attempt);
                 continue;
             }
 
@@ -505,17 +530,10 @@ function combineSignals(signal: AbortSignal | undefined, timeoutMs: number): Abo
     return signal === undefined ? timeout : AbortSignal.any([signal, timeout]);
 }
 
-/**
- * Wait a small linear backoff before the next retry attempt — `RETRY_BACKOFF_MS *
- * (attempt + 1)` — but only when another attempt remains (no sleep after the
- * final attempt). Used only by the network method.
- */
-async function backoff(attempt: number, maxRetries: number): Promise<void> {
-    if (attempt >= maxRetries) {
-        return;
-    }
+/** Resolve after `ms` milliseconds — the default {@link OpenAiCompatibleProviderOptions.sleepImpl}. */
+export async function sleep(ms: number): Promise<void> {
     await new Promise<void>(resolve => {
-        setTimeout(resolve, RETRY_BACKOFF_MS * (attempt + 1));
+        setTimeout(resolve, ms);
     });
 }
 

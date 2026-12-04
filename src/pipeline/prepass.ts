@@ -368,6 +368,13 @@ function processProposeResult(
     return undefined;
 }
 
+/** Split `targets` into consecutive waves of at most `size` (the last may be shorter). */
+function toWaves(targets: readonly ProposeTarget[], size: number): ProposeTarget[][] {
+    return [...targets.keys()]
+        .filter(index => index % size === 0)
+        .map(index => targets.slice(index, index + size));
+}
+
 /** Everything one wave of `propose()` calls needs besides its targets. */
 interface WaveContext {
     provider: LLMProvider;
@@ -406,17 +413,14 @@ async function runWave(
                 model: config.model,
                 cacheKey,
                 cacheMeta: meta,
-                ...(signal === undefined ? {} : { signal }),
+                signal,
             });
         }),
     );
     let stopReason: PrePassStopReason | undefined;
-    // `settled` is index-aligned to `wave` by construction.
     for (const [j, target] of wave.entries()) {
-        const outcome = settled[j];
-        if (outcome === undefined) {
-            continue;
-        }
+        // `settled` is index-aligned to `wave` by construction.
+        const outcome = settled[j] as PromiseSettledResult<ProposeResult>;
         if (outcome.status === 'fulfilled') {
             stopReason = processProposeResult(outcome.value, target, state, ctx) ?? stopReason;
             continue;
@@ -492,15 +496,18 @@ export async function runPrePass(
 
     let stopReason: PrePassStopReason = 'queue-exhausted';
     // Free replay: every cached target, no stop rule can end this queue early.
-    for (let i = 0; i < cached.length; i += parallelBatches) {
+    for (const cachedWave of toWaves(cached, parallelBatches)) {
         // oxlint-disable-next-line no-await-in-loop -- waves are sequential by design.
-        const reason = await runWave(cached.slice(i, i + parallelBatches), wave);
+        const reason = await runWave(cachedWave, wave);
         stopReason = reason ?? stopReason;
     }
     // Paid queue: halts on the first stop (including one raised during replay).
-    for (let i = 0; i < paid.length && stopReason === 'queue-exhausted'; i += parallelBatches) {
+    for (const paidWave of toWaves(paid, parallelBatches)) {
+        if (stopReason !== 'queue-exhausted') {
+            break;
+        }
         // oxlint-disable-next-line no-await-in-loop -- waves are sequential by design: ceiling + diminishing-returns are evaluated per wave.
-        const reason = await runWave(paid.slice(i, i + parallelBatches), wave);
+        const reason = await runWave(paidWave, wave);
         stopReason = reason ?? stopReason;
     }
 

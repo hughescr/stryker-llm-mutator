@@ -190,6 +190,13 @@ export interface AnthropicAgentProviderOptions {
      * exercises; the production factory explicitly disables thinking.
      */
     thinking?: ThinkingConfig;
+    /**
+     * The SDK entry point that performs the live round-trip. Defaults to the Agent
+     * SDK's own `query`; injectable so tests can drive option building, streamed
+     * message handling and result parsing with a fake stream and NEVER touch the
+     * network. Production never sets it.
+     */
+    queryFn?: (params: { prompt: string; options: Options }) => AsyncIterable<SDKMessage>;
 }
 
 /**
@@ -284,6 +291,23 @@ export function pickServedModel(
 }
 
 /**
+ * Build the {@link AgentProviderError} for a terminal SDK error result, naming its
+ * subtype and any listed errors and carrying the supplied accrued `costUsd`.
+ */
+function terminalError(
+    result: Exclude<SDKResultMessage, { subtype: 'success' }>,
+    costUsd: number,
+): AgentProviderError {
+    return new AgentProviderError(
+        `AnthropicAgentProvider: Agent SDK terminated with '${result.subtype}'${
+            result.errors?.length ? `: ${result.errors.join('; ')}` : ''
+        }`,
+        result.subtype,
+        costUsd,
+    );
+}
+
+/**
  * Extract a validated {@link ProviderResult} from the Agent SDK's TERMINAL
  * result message, or throw {@link AgentProviderError}.
  *
@@ -304,13 +328,7 @@ export function extractResult<T>(
     fallbackModel: string,
 ): ProviderResult<T> {
     if (result.subtype !== 'success') {
-        throw new AgentProviderError(
-            `AnthropicAgentProvider: Agent SDK terminated with '${result.subtype}'${
-                result.errors?.length ? `: ${result.errors.join('; ')}` : ''
-            }`,
-            result.subtype,
-            result.total_cost_usd,
-        );
+        throw terminalError(result, result.total_cost_usd);
     }
 
     if (result.structured_output === undefined) {
@@ -350,8 +368,14 @@ export class AnthropicAgentProvider implements LLMProvider {
     readonly #outputMode: AnthropicAgentOutputMode;
     readonly #effort?: EffortLevel;
     readonly #thinking?: ThinkingConfig;
+    readonly #query: NonNullable<AnthropicAgentProviderOptions['queryFn']>;
 
     constructor(options: AnthropicAgentProviderOptions = {}) {
+        // Destructuring default (not `??`): the seam must fall back to the real SDK
+        // only when absent, and a `??` -> `&&` mutant would route a test's fake onto
+        // the live network.
+        const { queryFn = query } = options;
+        this.#query = queryFn;
         this.#model = options.model ?? DEFAULT_MODEL;
         this.#oauthToken = options.oauthToken;
         this.#env = options.env ?? process.env;
@@ -490,10 +514,7 @@ export class AnthropicAgentProvider implements LLMProvider {
      */
     async #runQuery(prompt: string, options: Options): Promise<SDKResultMessage> {
         let terminal: SDKResultMessage | undefined;
-        for await (const message of query({
-            prompt,
-            options,
-        }) as AsyncIterable<SDKMessage>) {
+        for await (const message of this.#query({ prompt, options })) {
             if (message.type === 'result') {
                 terminal = message;
             }
@@ -551,55 +572,44 @@ export class AnthropicAgentProvider implements LLMProvider {
         const options = this.#buildPromptOptions(request);
 
         let accruedCost = 0;
-        let lastError: AgentProviderError | undefined;
+        // Stryker disable next-line StringLiteral: placeholder only; both loop iterations assign it (or return/throw) before it is ever read.
+        let lastFailure = '';
         // One initial attempt + one retry on parse/validate failure.
         for (let attempt = 0; attempt < 2; attempt++) {
             // eslint-disable-next-line no-await-in-loop -- sequential by design: the retry must wait for the first attempt's terminal result.
             const terminal = await this.#runQuery(prompt, options);
             if (terminal.subtype !== 'success') {
                 // A terminal SDK error mirrors the json_schema path's contract.
-                throw new AgentProviderError(
-                    `AnthropicAgentProvider: Agent SDK terminated with '${terminal.subtype}'${
-                        terminal.errors?.length ? `: ${terminal.errors.join('; ')}` : ''
-                    }`,
-                    terminal.subtype,
-                    accruedCost + terminal.total_cost_usd,
-                );
+                throw terminalError(terminal, accruedCost + terminal.total_cost_usd);
             }
             accruedCost += terminal.total_cost_usd;
 
             const text = terminal.result;
             try {
-                const parsed = extractJsonObject(text);
-                const validated = validateAgainstSchema(parsed, request.schema);
-                if (validated === undefined) {
-                    throw new AgentProviderError(
-                        'AnthropicAgentProvider: prompt-mode output failed schema validation.',
-                        'prompt_parse_failed',
-                        accruedCost,
-                    );
+                const validated = validateAgainstSchema(extractJsonObject(text), request.schema);
+                if (validated !== undefined) {
+                    return {
+                        value: validated as T,
+                        costUsd: accruedCost,
+                        model: pickServedModel(terminal.modelUsage, fallbackModel),
+                        rawText: text,
+                        usage: toProviderUsage(terminal.usage),
+                        cached: false,
+                    };
                 }
-                return {
-                    value: validated as T,
-                    costUsd: accruedCost,
-                    model: pickServedModel(terminal.modelUsage, fallbackModel),
-                    rawText: text,
-                    usage: toProviderUsage(terminal.usage),
-                    cached: false,
-                };
+                lastFailure =
+                    'AnthropicAgentProvider: prompt-mode output failed schema validation.';
             } catch (error) {
                 if (!(error instanceof AgentProviderError)) {
                     throw error;
                 }
-                lastError = error;
+                lastFailure = error.message;
                 // Fall through to retry (attempt 0) or surface below (attempt 1).
             }
         }
 
         throw new AgentProviderError(
-            `AnthropicAgentProvider: prompt-mode failed to produce a valid object after a retry${
-                lastError ? `: ${lastError.message}` : ''
-            }`,
+            `AnthropicAgentProvider: prompt-mode failed to produce a valid object after a retry: ${lastFailure}`,
             'prompt_parse_failed',
             accruedCost,
         );
@@ -608,15 +618,13 @@ export class AnthropicAgentProvider implements LLMProvider {
 
 /**
  * Adapt an {@link AbortSignal} to an `AbortController` for the SDK, which takes
- * a controller rather than a bare signal. Aborting the returned controller's
- * signal mirrors the caller's signal. Pure; no network.
+ * a controller rather than a bare signal. Aborting the caller's signal later
+ * aborts the returned controller with the same reason. Only called for a signal
+ * that {@link AnthropicAgentProvider.generate} has already verified is not yet
+ * aborted, so no already-aborted case needs mirroring. Pure; no network.
  */
 function toAbortController(signal: AbortSignal): AbortController {
     const controller = new AbortController();
-    if (signal.aborted) {
-        controller.abort(signal.reason);
-    } else {
-        signal.addEventListener('abort', () => controller.abort(signal.reason), { once: true });
-    }
+    signal.addEventListener('abort', () => controller.abort(signal.reason), { once: true });
     return controller;
 }

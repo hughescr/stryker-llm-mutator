@@ -519,12 +519,13 @@ describe('runPrePass', () => {
             async generate<T>(request: ProviderRequest): Promise<ProviderResult<T>> {
                 inFlight += 1;
                 tracker.maxInFlight = Math.max(tracker.maxInFlight, inFlight);
-                // Hold the call open on a real timer so every sibling in the wave
-                // reaches this point (past the async cache read) and truly overlaps
-                // before any resolves — a microtask yield is too short to observe it.
-                await new Promise<void>(resolve => {
-                    setTimeout(resolve, 10);
-                });
+                // Hold the call open across several microtask turns so every sibling
+                // in the wave reaches this point (the in-memory cache resolves in
+                // microtasks) and truly overlaps before any resolves.
+                for (let turn = 0; turn < 20; turn++) {
+                    // oxlint-disable-next-line no-await-in-loop -- each turn must yield so the siblings run.
+                    await Promise.resolve();
+                }
                 inFlight -= 1;
                 return {
                     value: {
@@ -547,16 +548,38 @@ describe('runPrePass', () => {
         );
     }
 
+    /** An in-memory cache whose reads resolve in microtasks, so overlap is observable without timers. */
+    function memoryCache(): ResponseCache {
+        const store = new Map<string, unknown>();
+        return {
+            get: (key: string) => Promise.resolve(store.get(key)),
+            set: (key: string, entry: unknown) => {
+                store.set(key, entry);
+                return Promise.resolve();
+            },
+        } as unknown as ResponseCache;
+    }
+
     it('issues propose() calls CONCURRENTLY per wave (max-in-flight reaches parallelBatches)', async () => {
         const inner = concurrencyProvider();
-        await runPrePass(budgeted(inner), pTargets(6), cfg({ parallelBatches: 3 }), { cost });
+        await runPrePass(
+            budgeted(inner, { cache: memoryCache() }),
+            pTargets(6),
+            cfg({ parallelBatches: 3 }),
+            { cost },
+        );
         // Three calls truly overlap each wave.
         expect(inner.maxInFlight).toBe(3);
     });
 
     it('runs strictly SEQUENTIAL with parallelBatches: 1 (max-in-flight never exceeds 1)', async () => {
         const inner = concurrencyProvider();
-        await runPrePass(budgeted(inner), pTargets(6), cfg({ parallelBatches: 1 }), { cost });
+        await runPrePass(
+            budgeted(inner, { cache: memoryCache() }),
+            pTargets(6),
+            cfg({ parallelBatches: 1 }),
+            { cost },
+        );
         expect(inner.maxInFlight).toBe(1);
     });
 
