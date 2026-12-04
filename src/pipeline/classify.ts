@@ -249,10 +249,10 @@ const KEY_ORDER: Readonly<Record<string, readonly string[]>> = {
     AssignmentExpression: ['operator', 'left', 'right'],
     UnaryExpression: ['operator', 'argument'],
     UpdateExpression: ['operator', 'prefix', 'argument'],
-    CallExpression: ['callee', 'arguments', 'optional'],
+    CallExpression: ['callee', 'arguments'],
     OptionalCallExpression: ['callee', 'arguments', 'optional'],
-    NewExpression: ['callee', 'arguments', 'optional'],
-    MemberExpression: ['object', 'property', 'computed', 'optional'],
+    NewExpression: ['callee', 'arguments'],
+    MemberExpression: ['object', 'property', 'computed'],
     OptionalMemberExpression: ['object', 'property', 'computed', 'optional'],
     ConditionalExpression: ['test', 'consequent', 'alternate'],
     IfStatement: ['test', 'consequent', 'alternate'],
@@ -290,19 +290,16 @@ function keysFor(o: Rec, r: Rec): readonly string[] {
     if (listed !== undefined) {
         return listed;
     }
-    return [...new Set([...Object.keys(o), ...Object.keys(r)])]
-        .filter(key => key !== 'type')
-        .sort();
+    // `type` is among the keys: it is equal on both nodes (callers pair same-type nodes), so it
+    // never diverges and need not be filtered out.
+    return [...new Set([...Object.keys(o), ...Object.keys(r)])].sort();
 }
 
 /** Where a node sits: its parent's type and the field it occupies. */
 interface Slot {
-    parentType: string | undefined;
+    parentType: string;
     key: string;
 }
-
-/** The root slot (no parent). */
-const ROOT: Slot = { parentType: undefined, key: '' };
 
 /** The first structural difference between two normalized trees. */
 type Divergence =
@@ -374,9 +371,6 @@ function findDivergence(o: unknown, r: unknown, chain: readonly Slot[]): Diverge
     } else {
         return { kind: 'mismatch', o, r, chain };
     }
-    if (shape(o) === shape(r)) {
-        return undefined;
-    }
     for (const key of keysFor(o, r)) {
         const found = findFieldDivergence(o, r, key, chain);
         if (found !== undefined) {
@@ -413,12 +407,12 @@ function findFieldDivergence(
 
 /** Whether the slot names a call's callee. */
 function isCalleeSlot(slot: Slot | undefined): boolean {
-    return slot !== undefined && slot.key === 'callee' && CALL_TYPES.has(slot.parentType ?? '');
+    return slot !== undefined && slot.key === 'callee' && CALL_TYPES.has(slot.parentType);
 }
 
 /** Whether the slot names a member expression's property. */
 function isPropertySlot(slot: Slot | undefined): boolean {
-    return slot !== undefined && slot.key === 'property' && MEMBER_TYPES.has(slot.parentType ?? '');
+    return slot !== undefined && slot.key === 'property' && MEMBER_TYPES.has(slot.parentType);
 }
 
 /** Step 4: a list-length or list-reorder divergence, by the list's slot. */
@@ -519,24 +513,17 @@ function classifyWrapper(wrapper: Rec): LlmCategory {
 }
 
 /**
- * Whether the node at `chain` is the RECEIVER of a call: the slot is
- * `Member*.object` and the member chain it sits in occupies a callee slot
+ * Whether the node at `chain` IS a call's callee or the RECEIVER inside it: walking
+ * outwards through `Member*.object` slots, the first other slot names a callee
  * (`this.getNowMs() → Date.now()` replaces the callee's receiver outright).
  */
-function isCalleeReceiver(chain: readonly Slot[]): boolean {
-    let index = chain.length - 1;
-    const slot = chain[index];
-    if (slot === undefined || slot.key !== 'object' || !MEMBER_TYPES.has(slot.parentType ?? '')) {
-        return false;
+function isCalleeOrReceiver(chain: readonly Slot[]): boolean {
+    for (const slot of chain.toReversed()) {
+        if (slot.key !== 'object' || !MEMBER_TYPES.has(slot.parentType)) {
+            return isCalleeSlot(slot);
+        }
     }
-    while (
-        index >= 0 &&
-        chain[index]?.key === 'object' &&
-        MEMBER_TYPES.has(chain[index]?.parentType ?? '')
-    ) {
-        index -= 1;
-    }
-    return isCalleeSlot(chain[index]);
+    return false;
 }
 
 /** A numeric / bigint literal (7c: `LlmNumber`). */
@@ -622,11 +609,7 @@ function classifyMismatch(o: unknown, r: unknown, chain: readonly Slot[]): LlmCa
     const parentSlot = chain.at(-2);
     // 7a: the callee itself, a member property that forms a callee, or the
     // receiver of a callee; else a member property (`a.b → a[0]`).
-    if (
-        isCalleeSlot(slot) ||
-        (isPropertySlot(slot) && isCalleeSlot(parentSlot)) ||
-        isCalleeReceiver(chain)
-    ) {
+    if (isCalleeOrReceiver(chain) || (isPropertySlot(slot) && isCalleeSlot(parentSlot))) {
         return 'LlmMethod';
     }
     if (isPropertySlot(slot)) {
@@ -672,7 +655,8 @@ export function classifyNodes(original: Node, replacement: Node): LlmCategory {
         return 'LlmNullish';
     }
     // Step 3: the first divergence.
-    const divergence = findDivergence(o, r, [ROOT]);
+    // Stryker disable next-line ArrayDeclaration: the root has no slot, and a junk chain element matches no slot key.
+    const divergence = findDivergence(o, r, []);
     if (divergence === undefined) {
         return 'LlmOther';
     }
