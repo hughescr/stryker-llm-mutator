@@ -21,7 +21,7 @@ import type { MutateSelection } from '../src/driver/read-sources';
 import { withLlmMutators } from '../src/with-llm-mutators';
 import { allMutators } from '../src/instrumenter-registry';
 import { MockProvider } from '../src/llm/index';
-import { heuristicMutators } from '../src/mutators/index';
+import { heuristicMutators, type NodeMutator } from '../src/mutators/index';
 import { LLM_MUTATOR_NAMES } from '../src/mutators/llm-mutator';
 import { LLM_CATEGORIES } from '../src/pipeline/classify';
 import { getRuntimeState, resetRuntimeState } from '../src/runtime-state';
@@ -201,6 +201,28 @@ describe('withLlmMutators — exact notes and the processed marker', () => {
             `stryker-llm: injected 2 heuristic mutator(s): ${injected.join(', ')}`,
         ]);
         expect(allMutators.slice(-2).map(m => m.name)).toStrictEqual(injected);
+    });
+
+    it('logs the not-yet-implemented note before the injection line for an operator with no mutator', async () => {
+        // Every catalog name has a mutator, so a config cannot name an unshipped one.
+        // Stand in for "a catalog entry added before its mutator" by taking one out of
+        // the live barrel array for this test only (the `readonly` is type-level).
+        const barrel = heuristicMutators as NodeMutator[];
+        const index = barrel.findIndex(m => m.name === 'AwaitDrop');
+        const [removed] = barrel.splice(index, 1);
+        const lines: string[] = [];
+        try {
+            await withLlmMutators(
+                { llmMutator: { heuristics: { operators: ['AwaitDrop', 'NumberLiteralValue'] } } },
+                { log: line => lines.push(line) },
+            );
+        } finally {
+            barrel.splice(index, 0, removed as NodeMutator);
+        }
+        expect(lines).toStrictEqual([
+            'stryker-llm: requested operators not yet implemented (ignored): AwaitDrop',
+            'stryker-llm: injected 1 heuristic mutator(s): NumberLiteralValue',
+        ]);
     });
 
     it('both switches off: exactly the one warning line and nothing injected', async () => {

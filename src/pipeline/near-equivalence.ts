@@ -117,6 +117,7 @@ function canonicalize(value: unknown): unknown {
     if (typeof value === 'bigint') {
         // `JSON.stringify` cannot encode a bigint, and Babel 8 stores
         // `BigIntLiteral.value` (and `extra.rawValue`) as one.
+        // Stryker disable next-line ObjectLiteral: a bigint only appears as a BigIntLiteral's `value` / `extra.rawValue`, and BigIntLiteral is a LITERAL_TYPE whose `extra.raw` is always kept; the raw text fixes the bigint, so serializing it adds nothing the canon does not already hold (`{}` still separates `10n` from `11n` by `raw`). The branch only has to return something JSON can encode.
         return { bigint: value.toString(10) };
     }
     if (value === null || typeof value !== 'object') {

@@ -155,6 +155,7 @@ const DIRECTORY_ROWS: Row[] = [
     ['  and the one below it', ['**', '!src/**/*.ts'], 'src/nested', true],
     ['  but not a directory off the path', ['**', '!src/**/*.ts'], 'docs', false],
     ['an anchored ! rule re-includes the directory', ['**', '!/src/**/*.ts'], 'src', true],
+    ['  but an anchored one not a directory off the path', ['**', '!/src/**/*.ts'], 'docs', false],
     ['a ! rule re-includes a directory by its exact name', ['**', '!src'], 'src', true],
     ['a ! rule re-includes a directory by its slash form', ['**', '!src/'], 'src', true],
     ['an anchored slash ! rule re-includes the directory', ['**', '!/src/'], 'src', true],

@@ -44,7 +44,13 @@ describe('readMutateSources — mutate globs', () => {
     let dir = '';
 
     beforeAll(async () => {
-        dir = await makeTree('read-sources-', ['src/a.ts', 'src/b.ts', 'other.ts', 'tools/t.ts']);
+        dir = await makeTree('read-sources-', [
+            'src/a.ts',
+            'src/b.ts',
+            'other.ts',
+            'tools/t.ts',
+            ':1-2',
+        ]);
     });
 
     afterAll(async () => {
@@ -102,6 +108,12 @@ describe('readMutateSources — mutate globs', () => {
                 'other.ts:1:4-1',
             ]),
         ).toStrictEqual(['other.ts', 'src/a.ts', 'src/b.ts', 'tools/t.ts']);
+    });
+
+    it('a glob that is only a range suffix is stripped to nothing, not read as a file name', async () => {
+        // The suffix needs no path before it: `:1-2` becomes the project root, which
+        // is no file, so the file literally named `:1-2` is NOT selected.
+        expect(await names([':1-2'])).toStrictEqual([]);
     });
 
     it('a negated range pattern removes the whole file', async () => {
