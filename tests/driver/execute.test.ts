@@ -9,13 +9,18 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import type { MutantResult } from '@stryker-mutator/api/core';
 import type { Node } from '@babel/types';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
-import { llmMutatorConfigSchema } from '../../src/config';
+import { llmMutatorConfigSchema, ProviderName } from '../../src/config';
 import type { RunOptions } from '../../src/driver/cli-args';
-import type { DynamicPrePassInput } from '../../src/driver/dynamic-prepass';
+import { readTargetConfig } from '../../src/driver/config-reader';
+import {
+    type DynamicPrePassInput,
+    FROZEN_MODE_LINE,
+    runDynamicPrePass,
+} from '../../src/driver/dynamic-prepass';
 import {
     executeRun,
     filteredReportPath,
@@ -88,7 +93,10 @@ function harness(
         config?: Record<string, unknown>;
         configFilePath?: string;
         excludedMutations?: readonly string[];
-        /** The target config file's own selection settings, as `readTargetConfig` would surface them. */
+        /**
+         * The target config file's own selection settings, as `readTargetConfig`
+         * would surface them through its reader; left out, the result carries no reader.
+         */
         selection?: MutateSelection;
         results?: MutantResult[];
         built?: BuildLlmMutatorResult;
@@ -104,6 +112,7 @@ function harness(
         chdir: [] as string[],
         stryker: [] as unknown[],
         write: [] as [string, string][],
+        selectionReads: 0,
     };
     const config = llmMutatorConfigSchema.parse(over.config ?? {});
     const built: BuildLlmMutatorResult = over.built ?? {
@@ -124,7 +133,14 @@ function harness(
                 ...(over.excludedMutations === undefined
                     ? {}
                     : { excludedMutations: over.excludedMutations }),
-                selection: over.selection ?? {},
+                ...(over.selection === undefined
+                    ? {}
+                    : {
+                          readSelection: () => {
+                              calls.selectionReads += 1;
+                              return over.selection ?? {};
+                          },
+                      }),
             });
         },
         runDynamicPrePass: input => {
@@ -273,10 +289,37 @@ describe('executeRun — dry run', () => {
         expect((h.calls.stryker[0] as { mutate?: string[] }).mutate).toStrictEqual(['src/a.ts']);
     });
 
-    it('an empty config mutate means no mutate for the pre-pass (the default set)', async () => {
+    it('an explicit empty config mutate reaches the pre-pass as empty (no files), not as the default', async () => {
         const h = harness({ config: DYNAMIC, selection: { mutate: [] } });
         await executeRun(options(), h.log, h.deps);
-        expect(h.calls.prePass[0]?.selection).toStrictEqual({});
+        expect(h.calls.prePass[0]?.selection).toStrictEqual({ mutate: [] });
+    });
+
+    it('a --mutate flag still beats an explicit empty config mutate', async () => {
+        const h = harness({ config: DYNAMIC, selection: { mutate: [] } });
+        await executeRun(options({ mutate: ['src/a.ts'] }), h.log, h.deps);
+        expect(h.calls.prePass[0]?.selection).toStrictEqual({ mutate: ['src/a.ts'] });
+    });
+
+    it('a reader result without a selection reader gives the pre-pass just the flags', async () => {
+        const h = harness({ config: DYNAMIC });
+        await executeRun(options({ mutate: ['src/a.ts'], tempDirName: 't' }), h.log, h.deps);
+        expect(h.calls.prePass[0]?.selection).toStrictEqual({
+            mutate: ['src/a.ts'],
+            tempDirName: 't',
+        });
+        const bare = harness({ config: DYNAMIC });
+        await executeRun(options(), bare.log, bare.deps);
+        expect(bare.calls.prePass[0]?.selection).toStrictEqual({});
+    });
+
+    it('reads the config selection exactly once when the pre-pass runs, and never when it does not', async () => {
+        const on = harness({ config: DYNAMIC, selection: { mutate: ['a'] } });
+        await executeRun(options(), on.log, on.deps);
+        expect(on.calls.selectionReads).toBe(1);
+        const off = harness({ selection: { mutate: ['a'] } });
+        await executeRun(options({ live: true }), off.log, off.deps);
+        expect(off.calls.selectionReads).toBe(0);
     });
 
     it("hands the pre-pass the config's ignorePatterns, temp dir, incremental file and report files", async () => {
@@ -457,6 +500,99 @@ describe('executeRun — live run', () => {
         );
         expect(h.calls.write).toStrictEqual([]);
         expect(h.lines.some(l => l.includes('completed'))).toBe(false);
+    });
+});
+
+describe('executeRun — over the real reader and the real pre-pass', () => {
+    let projectDir = '';
+    const reads = globalThis as unknown as Record<string, unknown>;
+
+    beforeEach(async () => {
+        projectDir = await mkdtemp(join(tmpdir(), 'stryker-llm-execute-'));
+        reads.__strykerLlmHtmlReads = 0;
+    });
+
+    afterEach(async () => {
+        delete reads.__strykerLlmHtmlReads;
+        await rm(projectDir, { recursive: true, force: true });
+    });
+
+    /** A real pre-pass whose provider factory records its calls and then fails the test. */
+    function realPrePass(created: string[]): RunDeps['runDynamicPrePass'] {
+        return input =>
+            runDynamicPrePass(
+                { ...input, env: {} },
+                {
+                    createProvider: cfg => {
+                        created.push(cfg.provider);
+                        throw new Error('the provider factory must not be called');
+                    },
+                    readSources: () => Promise.resolve([]),
+                },
+            );
+    }
+
+    it.each(ProviderName.options)(
+        '--frozen with provider %s: no provider is built and no credentials are needed',
+        async provider => {
+            const created: string[] = [];
+            const h = harness({
+                config: { provider, dynamicLLM: { enabled: true } },
+                overrides: { runDynamicPrePass: realPrePass(created) },
+            });
+            await executeRun(options({ projectDir, frozen: true }), h.log, h.deps);
+            expect(created).toStrictEqual([]);
+            expect(h.lines).toContain(FROZEN_MODE_LINE);
+        },
+    );
+
+    it('a frozen config (no --frozen flag) builds no provider either, and an unfrozen run builds one', async () => {
+        const created: string[] = [];
+        const frozen = harness({
+            config: { provider: 'anthropic-api', dynamicLLM: { enabled: true, frozen: true } },
+            overrides: { runDynamicPrePass: realPrePass(created) },
+        });
+        await executeRun(options({ projectDir }), frozen.log, frozen.deps);
+        expect(created).toStrictEqual([]);
+
+        const unfrozen = harness({
+            config: { provider: 'mock', dynamicLLM: { enabled: true } },
+            overrides: { runDynamicPrePass: realPrePass(created) },
+        });
+        await expect(
+            executeRun(options({ projectDir }), unfrozen.log, unfrozen.deps),
+        ).rejects.toThrow('the provider factory must not be called');
+        expect(created).toStrictEqual(['mock']);
+    });
+
+    /** A real config file whose `htmlReporter` getter counts its reads, then throws. */
+    async function withThrowingGetter(dynamicEnabled: boolean): Promise<RunDeps> {
+        await writeFile(
+            join(projectDir, 'stryker.config.mjs'),
+            `export default {\n` +
+                `  llmMutator: { provider: 'mock', dynamicLLM: { enabled: ${String(dynamicEnabled)} } },\n` +
+                `  get htmlReporter() {\n` +
+                `    globalThis.__strykerLlmHtmlReads += 1;\n` +
+                `    throw new Error('htmlReporter getter was read');\n` +
+                `  },\n` +
+                `};\n`,
+        );
+        return harness({ overrides: { readTargetConfig } }).deps;
+    }
+
+    it('dry run with dynamicLLM off never evaluates the file-selection getters', async () => {
+        const deps = await withThrowingGetter(false);
+        const result = await executeRun(options({ projectDir }), () => {}, deps);
+        expect(result.plan.gate.runDynamicLLM).toBe(false);
+        expect(reads.__strykerLlmHtmlReads).toBe(0);
+    });
+
+    it('with dynamicLLM on the pre-pass reads the file-selection settings (once)', async () => {
+        const deps = await withThrowingGetter(true);
+        await expect(executeRun(options({ projectDir }), () => {}, deps)).rejects.toThrow(
+            'htmlReporter getter was read',
+        );
+        expect(reads.__strykerLlmHtmlReads).toBe(1);
     });
 });
 

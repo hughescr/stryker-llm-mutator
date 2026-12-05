@@ -114,14 +114,17 @@ describe('readMutateSources — mutate globs', () => {
         ).toStrictEqual(['tools/t.ts']);
     });
 
-    it('falls back to DEFAULT_MUTATE_PATTERNS when mutate is empty or absent', async () => {
+    it('falls back to DEFAULT_MUTATE_PATTERNS when mutate is absent', async () => {
         expect(DEFAULT_MUTATE_PATTERNS).toStrictEqual(['src/**/*.ts']);
         expect(await names(undefined)).toStrictEqual(['src/a.ts', 'src/b.ts']);
-        expect(await names([])).toStrictEqual(['src/a.ts', 'src/b.ts']);
         expect(relNames(dir, await readMutateSources(dir, {}))).toStrictEqual([
             'src/a.ts',
             'src/b.ts',
         ]);
+    });
+
+    it('an explicit empty mutate selects no files, as in Stryker (it does not fall back to the default)', async () => {
+        expect(await names([])).toStrictEqual([]);
     });
 
     it('selects nothing for a glob that matches no file', async () => {

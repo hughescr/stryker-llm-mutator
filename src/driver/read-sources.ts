@@ -43,10 +43,15 @@ export const DEFAULT_MUTATE_PATTERNS: readonly string[] = ['src/**/*.ts'];
 
 /**
  * The Stryker config values that decide which files the pre-pass reads. Every one
- * is optional: absent (or, for `mutate`, empty) means Stryker's default.
+ * is optional: absent means Stryker's default. An empty `mutate` is NOT absent: as
+ * in Stryker (`ProjectReader` loops over the configured patterns with no fallback),
+ * an explicit `[]` selects no files at all.
  */
 export interface MutateSelection extends IgnoreSettings {
-    /** Stryker `mutate` globs; absent or empty selects {@link DEFAULT_MUTATE_PATTERNS}. */
+    /**
+     * Stryker `mutate` globs; absent selects {@link DEFAULT_MUTATE_PATTERNS}, an
+     * explicit empty list selects no files.
+     */
     mutate?: readonly string[];
 }
 
@@ -134,8 +139,8 @@ async function crawl(root: string, rules: readonly Minimatch[]): Promise<string[
  * `mutate` globs follow Stryker's semantics, applied in order: a plain glob adds
  * the files it matches; a `!`-negated glob removes them again (a later plain glob
  * can re-add them); and a mutation-range suffix (`src/a.ts:10-20`,
- * `src/a.ts:10:4-20:8`) is dropped, so the WHOLE file is read. An absent or empty
- * `mutate` falls back to {@link DEFAULT_MUTATE_PATTERNS}.
+ * `src/a.ts:10:4-20:8`) is dropped, so the WHOLE file is read. An absent `mutate`
+ * falls back to {@link DEFAULT_MUTATE_PATTERNS}; an empty one selects no files.
  *
  * @param projectDir The project root the crawl, the globs and the absolute fileNames resolve against.
  * @param selection The Stryker config values that decide the file set.
@@ -146,11 +151,7 @@ export async function readMutateSources(
     selection: MutateSelection,
 ): Promise<SourceFileInput[]> {
     const root = resolve(projectDir);
-    const { mutate } = selection;
-    const globs = compileMutateGlobs(
-        root,
-        mutate !== undefined && mutate.length > 0 ? mutate : DEFAULT_MUTATE_PATTERNS,
-    );
+    const globs = compileMutateGlobs(root, selection.mutate ?? DEFAULT_MUTATE_PATTERNS);
     const files = await crawl(root, compileIgnoreRules(ignoreRulePatterns(selection)));
     // Read only the survivors, concurrently.
     return await Promise.all(

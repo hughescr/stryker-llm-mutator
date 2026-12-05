@@ -7,20 +7,21 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
-import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { llmMutatorConfigSchema, type LlmMutatorConfig } from '../../src/config';
+import { llmMutatorConfigSchema, type LlmMutatorConfig, ProviderName } from '../../src/config';
 import {
     type DynamicPrePassSeams,
+    EMPTY_MUTATE_LINE,
     FROZEN_MODE_LINE,
     prePassCostLine,
     resolveFrozen,
     runDynamicPrePass,
 } from '../../src/driver/dynamic-prepass';
-import { MissingCredentialsError } from '../../src/driver/gate';
-import type { MutateSelection } from '../../src/driver/read-sources';
+import { MissingCredentialsError, NotImplementedError } from '../../src/driver/gate';
+import { type MutateSelection, readMutateSources } from '../../src/driver/read-sources';
 import { MockProvider } from '../../src/llm/index';
 import { LLM_MUTATOR_NAMES } from '../../src/mutators/llm-mutator';
 import type { SourceFileInput } from '../../src/pipeline/targeting';
@@ -165,13 +166,13 @@ describe('runDynamicPrePass', () => {
         it('a config-frozen run needs no credentials', async () => {
             const { seams, created } = recordingSeams([]);
             await run(sdk({ frozen: true }), seams).result;
-            expect(created).toHaveLength(1);
+            expect(created).toStrictEqual([]);
         });
 
         it('the CLI --frozen override (true) waives the credential check for an unfrozen config', async () => {
             const { seams, created } = recordingSeams([]);
             await run(sdk({}), seams, { frozen: true }).result;
-            expect(created).toHaveLength(1);
+            expect(created).toStrictEqual([]);
         });
 
         it('the CLI override (false) re-imposes the check on a frozen config', async () => {
@@ -195,10 +196,11 @@ describe('runDynamicPrePass', () => {
         ])(
             '%s: a cache miss never reaches the inner provider and logs the notice once',
             async (_n, partial, override) => {
-                const { seams, inner } = recordingSeams();
+                const { seams, inner, created } = recordingSeams();
                 const { result, lines } = run(config(partial), seams, { frozen: override });
                 const built = await result;
                 expect(inner.calls).toStrictEqual([]);
+                expect(created).toStrictEqual([]);
                 expect(built.map.size).toBe(0);
                 expect(built.costSnapshot).toStrictEqual({ totalUsd: 0, calls: 0 });
                 expect(lines.filter(l => l === FROZEN_MODE_LINE)).toStrictEqual([FROZEN_MODE_LINE]);
@@ -237,6 +239,7 @@ describe('runDynamicPrePass', () => {
             expect(frozen.inner.calls).toStrictEqual([]);
             expect(built.map.size).toBe(2);
             expect(built.costSnapshot.totalUsd).toBe(0);
+            expect(frozen.created).toStrictEqual([]);
         });
 
         it('a frozen run never calls the inner provider even for a listed-but-unreadable cache entry', async () => {
@@ -253,12 +256,160 @@ describe('runDynamicPrePass', () => {
             const frozen = recordingSeams();
             const built = await run(cfg, frozen.seams, { frozen: true }).result;
             expect(frozen.inner.calls).toStrictEqual([]);
+            expect(frozen.created).toStrictEqual([]);
+            // A miss answers with no candidates (the inert inner would reject otherwise).
             expect(built.map.size).toBe(0);
 
             // Un-frozen, the same corrupt cache falls through to the inner provider.
             const thawed = recordingSeams();
             await run(cfg, thawed.seams).result;
             expect(thawed.inner.calls).toHaveLength(2);
+        });
+    });
+
+    describe('a frozen run builds no real provider', () => {
+        const ALL_CREDENTIALS = {
+            CLAUDE_CODE_OAUTH_TOKEN: 't',
+            ANTHROPIC_API_KEY: 'k',
+            OPENAI_API_KEY: 'k',
+        };
+
+        /** Seams whose provider factory records the call and then fails the test. */
+        function forbiddenSeams() {
+            const created: LlmMutatorConfig[] = [];
+            const seams: DynamicPrePassSeams = {
+                createProvider: cfg => {
+                    created.push(cfg);
+                    throw new Error('the provider factory must not be called in a frozen run');
+                },
+                readSources: () => Promise.resolve(FILES),
+            };
+            return { seams, created };
+        }
+
+        const providerOf = (provider: string, dynamicLLM: Record<string, unknown>) =>
+            config({ provider, model: 'sonnet', dynamicLLM: { enabled: true, ...dynamicLLM } });
+
+        const FROZEN_HOW: [string, boolean, boolean | undefined][] = [
+            ['config frozen', true, undefined],
+            ['CLI --frozen', false, true],
+        ];
+
+        describe.each(ProviderName.options)('provider %s', provider => {
+            it.each(FROZEN_HOW)(
+                '%s: no provider is built, no credentials are needed, cached mutants are returned',
+                async (_how, configFrozen, override) => {
+                    // A normal run writes the cache entries first (credentials present).
+                    await run(providerOf(provider, {}), recordingSeams().seams, {
+                        env: ALL_CREDENTIALS,
+                    }).result;
+
+                    // The same config, frozen, with NO credentials in the environment and
+                    // a factory that fails the test if it is called.
+                    const { seams, created } = forbiddenSeams();
+                    const built = await run(providerOf(provider, { frozen: configFrozen }), seams, {
+                        frozen: override,
+                        env: {},
+                    }).result;
+                    expect(created).toStrictEqual([]);
+                    // The frozen run hits the entries the normal run wrote: the cache key
+                    // comes from the config's model, not from any provider instance.
+                    expect(built.map.size).toBe(2);
+                    expect(built.costSnapshot.totalUsd).toBe(0);
+                },
+            );
+
+            it('an unfrozen run builds the provider exactly once, from the given config', async () => {
+                const { seams, created } = recordingSeams([]);
+                const cfg = providerOf(provider, {});
+                await run(cfg, seams, { env: ALL_CREDENTIALS }).result;
+                expect(created).toStrictEqual([cfg]);
+            });
+        });
+
+        it('a frozen run does not hit entries written under another model', async () => {
+            await run(providerOf('mock', {}), recordingSeams().seams).result;
+            const { seams } = forbiddenSeams();
+            const other = config({
+                provider: 'mock',
+                model: 'opus',
+                dynamicLLM: { enabled: true, frozen: true },
+            });
+            expect((await run(other, seams).result).map.size).toBe(0);
+        });
+
+        it('the real provider factory is not reached either: anthropic-api (not implemented) runs frozen', async () => {
+            // No seams: the real factory would throw NotImplementedError for this provider.
+            const lines: string[] = [];
+            const built = await runDynamicPrePass({
+                config: providerOf('anthropic-api', { frozen: true }),
+                projectDir,
+                selection: {},
+                frozen: undefined,
+                log: line => lines.push(line),
+                env: {},
+            });
+            expect(built.map.size).toBe(0);
+            expect(lines).toContain(FROZEN_MODE_LINE);
+            // Unfrozen, the same config does reach the real factory.
+            await expect(
+                runDynamicPrePass({
+                    config: providerOf('anthropic-api', {}),
+                    projectDir,
+                    selection: {},
+                    frozen: undefined,
+                    log: () => {},
+                    env: { ANTHROPIC_API_KEY: 'k' },
+                }),
+            ).rejects.toThrow(NotImplementedError);
+        });
+    });
+
+    describe('an explicit empty mutate list', () => {
+        /** The real source reader over a project holding one function under src/. */
+        async function withRealReader() {
+            await mkdir(join(projectDir, 'src'), { recursive: true });
+            await writeFile(join(projectDir, 'src', 'classify.ts'), FN);
+            const recording = recordingSeams();
+            const seams: DynamicPrePassSeams = {
+                createProvider: recording.seams.createProvider,
+                readSources: readMutateSources,
+            };
+            return { ...recording, seams };
+        }
+
+        it('selects no files, proposes nothing and says so once', async () => {
+            const { seams, inner } = await withRealReader();
+            const { result, lines } = run(config({ dynamicLLM: { enabled: true } }), seams, {
+                selection: { mutate: [] },
+            });
+            const built = await result;
+            expect(built.map.size).toBe(0);
+            expect(inner.calls).toStrictEqual([]);
+            expect(lines.filter(l => l === EMPTY_MUTATE_LINE)).toStrictEqual([EMPTY_MUTATE_LINE]);
+        });
+
+        it.each([
+            ['no mutate setting (the default src/**/*.ts)', {}],
+            ['a non-empty mutate', { mutate: ['src/**/*.ts'] }],
+        ] as [string, MutateSelection][])(
+            '%s selects the files and logs no notice',
+            async (_n, selection) => {
+                const { seams, inner } = await withRealReader();
+                const { result, lines } = run(config({ dynamicLLM: { enabled: true } }), seams, {
+                    selection,
+                });
+                expect((await result).map.size).toBe(1);
+                expect(inner.calls).toHaveLength(1);
+                expect(lines).not.toContain(EMPTY_MUTATE_LINE);
+            },
+        );
+
+        it('EMPTY_MUTATE_LINE is the exact notice', () => {
+            expect(EMPTY_MUTATE_LINE).toBe(
+                'stryker-llm: the Stryker config\'s "mutate" is an empty list: no files are ' +
+                    'selected, so the LLM pre-pass proposes nothing.',
+            );
         });
     });
 
@@ -281,6 +432,21 @@ describe('runDynamicPrePass', () => {
         it('passes an empty selection through unchanged', async () => {
             const { seams, reads } = recordingSeams([]);
             await run(config({ dynamicLLM: { enabled: true } }), seams).result;
+            expect(reads).toStrictEqual([[projectDir, {}]]);
+        });
+
+        it('reads with an empty selection (all defaults) when given no selection at all', async () => {
+            const { seams, reads } = recordingSeams([]);
+            await runDynamicPrePass(
+                {
+                    config: config({ dynamicLLM: { enabled: true } }),
+                    projectDir,
+                    frozen: undefined,
+                    log: () => {},
+                    env: {},
+                },
+                seams,
+            );
             expect(reads).toStrictEqual([[projectDir, {}]]);
         });
 

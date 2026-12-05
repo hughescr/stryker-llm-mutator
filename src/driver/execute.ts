@@ -127,13 +127,13 @@ export async function executeRun(
 ): Promise<RunLlmMutationResult> {
     // (1) Read the target config (fills all defaults; absent block → heuristics-on).
     //     `excludedMutations` is surfaced so the plan can expand a bare `llm`.
-    const { config, configFilePath, excludedMutations, selection } = await deps.readTargetConfig(
-        opts.projectDir,
-        opts.configFile,
-    );
+    //     The file-selection settings come back as a reader the plan calls only when the
+    //     pre-pass will run, so a run without it never evaluates them on the user's config.
+    const { config, configFilePath, excludedMutations, readSelection } =
+        await deps.readTargetConfig(opts.projectDir, opts.configFile);
 
     // (2) Build the pure plan.
-    const plan = buildRunPlan(opts, config, configFilePath, excludedMutations, selection);
+    const plan = buildRunPlan(opts, config, configFilePath, excludedMutations, readSelection);
     for (const line of describePlan(plan)) {
         log(line);
     }

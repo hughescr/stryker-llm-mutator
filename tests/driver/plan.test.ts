@@ -211,8 +211,12 @@ describe('resolvePrePassMutate — the files the pre-pass reads are the files St
         expect(resolvePrePassMutate([], undefined)).toBeUndefined();
     });
 
-    it('an empty config mutate counts as absent', () => {
-        expect(resolvePrePassMutate([], [])).toBeUndefined();
+    it('an explicit empty config mutate stays empty: Stryker then mutates no files', () => {
+        expect(resolvePrePassMutate([], [])).toStrictEqual([]);
+    });
+
+    it('the --mutate flag still wins over an explicit empty config mutate', () => {
+        expect(resolvePrePassMutate(['src/a.ts'], [])).toStrictEqual(['src/a.ts']);
     });
 });
 
@@ -257,8 +261,18 @@ describe('resolvePrePassSelection — flags over the config, absent stays absent
         expect(resolvePrePassSelection({ mutate: [] }, {})).toStrictEqual({});
     });
 
-    it('an empty config mutate is dropped (the reader default)', () => {
-        expect(resolvePrePassSelection({ mutate: [] }, { mutate: [] })).toStrictEqual({});
+    it('an explicit empty config mutate is kept (it selects no files)', () => {
+        expect(resolvePrePassSelection({ mutate: [] }, { mutate: [] })).toStrictEqual({
+            mutate: [],
+        });
+    });
+
+    it('without config settings it is just the flags', () => {
+        expect(resolvePrePassSelection({ mutate: ['a'], tempDirName: 't' })).toStrictEqual({
+            mutate: ['a'],
+            tempDirName: 't',
+        });
+        expect(resolvePrePassSelection({ mutate: [] })).toStrictEqual({});
     });
 
     it('does not modify the config settings it was given', () => {
@@ -269,13 +283,17 @@ describe('resolvePrePassSelection — flags over the config, absent stays absent
 });
 
 describe('buildRunPlan — prePassSelection', () => {
+    /** The pre-pass only runs with dynamicLLM on, and only then is the selection planned. */
+    const dynamic = (): LlmMutatorConfig => config({ dynamicLLM: { enabled: true } });
+    const reading = (selection: MutateSelection) => () => selection;
+
     it('is the --mutate flag when given, and strykerOptions.mutate is the flag too', () => {
         const plan = buildRunPlan(
             options({ mutate: ['src/a.ts'] }),
-            config(),
+            dynamic(),
             undefined,
             undefined,
-            { mutate: ['lib/**/*.ts'] },
+            reading({ mutate: ['lib/**/*.ts'] }),
         );
         expect(plan.prePassSelection).toStrictEqual({ mutate: ['src/a.ts'] });
         expect(plan.strykerOptions.mutate).toStrictEqual(['src/a.ts']);
@@ -287,7 +305,7 @@ describe('buildRunPlan — prePassSelection', () => {
             ignorePatterns: ['**'],
             tempDirName: 'cfg-tmp',
         };
-        const plan = buildRunPlan(options(), config(), undefined, undefined, selection);
+        const plan = buildRunPlan(options(), dynamic(), undefined, undefined, reading(selection));
         expect(plan.prePassSelection).toStrictEqual(selection);
         expect(plan.strykerOptions).toStrictEqual({});
     });
@@ -295,26 +313,66 @@ describe('buildRunPlan — prePassSelection', () => {
     it('--temp-dir overrides the config tempDirName in the pre-pass and is forwarded to Stryker', () => {
         const plan = buildRunPlan(
             options({ tempDirName: '.tmp' }),
-            config(),
+            dynamic(),
             undefined,
             undefined,
-            { tempDirName: 'cfg-tmp', ignorePatterns: ['x'] },
+            reading({ tempDirName: 'cfg-tmp', ignorePatterns: ['x'] }),
         );
         expect(plan.prePassSelection).toStrictEqual({ tempDirName: '.tmp', ignorePatterns: ['x'] });
         expect(plan.strykerOptions.tempDirName).toBe('.tmp');
     });
 
     it('is empty with neither a flag nor config settings', () => {
-        const plan = buildRunPlan(options(), config(), undefined);
+        const plan = buildRunPlan(options(), dynamic(), undefined, undefined, reading({}));
         expect(plan.prePassSelection).toStrictEqual({});
         expect(plan.strykerOptions).toStrictEqual({});
     });
 
-    it('drops an empty config mutate', () => {
+    it('is just the flags when the reader has no settings to give', () => {
+        const plan = buildRunPlan(options({ mutate: ['src/a.ts'] }), dynamic(), undefined);
+        expect(plan.prePassSelection).toStrictEqual({ mutate: ['src/a.ts'] });
+        expect(buildRunPlan(options(), dynamic(), undefined).prePassSelection).toStrictEqual({});
+    });
+
+    it('keeps an explicit empty config mutate (it selects no files), and the flag still beats it', () => {
         expect(
-            buildRunPlan(options(), config(), undefined, undefined, { mutate: [] })
+            buildRunPlan(options(), dynamic(), undefined, undefined, reading({ mutate: [] }))
                 .prePassSelection,
-        ).toStrictEqual({});
+        ).toStrictEqual({ mutate: [] });
+        expect(
+            buildRunPlan(
+                options({ mutate: ['src/a.ts'] }),
+                dynamic(),
+                undefined,
+                undefined,
+                reading({ mutate: [] }),
+            ).prePassSelection,
+        ).toStrictEqual({ mutate: ['src/a.ts'] });
+    });
+
+    it('is not planned, and the config settings are never read, when the pre-pass will not run', () => {
+        const reads: string[] = [];
+        const plan = buildRunPlan(
+            options({ mutate: ['src/a.ts'] }),
+            config(),
+            undefined,
+            undefined,
+            () => {
+                reads.push('read');
+                return { mutate: ['lib/**/*.ts'] };
+            },
+        );
+        expect(reads).toStrictEqual([]);
+        expect('prePassSelection' in plan).toBe(false);
+    });
+
+    it('reads the config settings exactly once when the pre-pass will run', () => {
+        const reads: string[] = [];
+        buildRunPlan(options(), dynamic(), undefined, undefined, () => {
+            reads.push('read');
+            return {};
+        });
+        expect(reads).toStrictEqual(['read']);
     });
 });
 

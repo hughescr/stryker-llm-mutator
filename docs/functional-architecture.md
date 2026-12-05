@@ -361,7 +361,9 @@ we **do not present a comparable-looking score** (§6, and risks below).
   free CI GATE, the **frozen-set mode** (`dynamicLLM.frozen` / `--frozen`) makes the
   pre-pass CACHE-ONLY: on a cache MISS the provider returns an EMPTY result (no
   candidates, `$0`) instead of delegating to the network, so the run re-scores
-  EXACTLY the already-cached "frozen mutant set" and adds no new mutant. Commit (or
+  EXACTLY the already-cached "frozen mutant set" and adds no new mutant. A frozen
+  run builds no provider at all (the cache-only wrapper gets an inert inner
+  provider it can never reach) and needs no credentials. Commit (or
   restore from an Actions cache) the `cacheDir` for a warm CI gate. (A
   heuristics-only run is already deterministic and needs no flag.)
 

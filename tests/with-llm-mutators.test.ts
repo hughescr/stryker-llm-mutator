@@ -14,8 +14,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import type { LlmMutatorConfigInput } from '../src/config';
-import type { DynamicPrePassSeams } from '../src/driver/dynamic-prepass';
+import { type LlmMutatorConfigInput, ProviderName } from '../src/config';
+import { type DynamicPrePassSeams, EMPTY_MUTATE_LINE } from '../src/driver/dynamic-prepass';
 import { MissingCredentialsError } from '../src/driver/gate';
 import type { MutateSelection } from '../src/driver/read-sources';
 import { withLlmMutators } from '../src/with-llm-mutators';
@@ -391,8 +391,69 @@ function classify(items, threshold) {
         });
     });
 
-    it('hands an empty mutate array through (the reader applies the default set)', async () => {
+    it('hands an explicit empty mutate array through (it selects no files, as in Stryker)', async () => {
         expect(await selectionSeenFor({ mutate: [] })).toStrictEqual({ mutate: [] });
+    });
+
+    it('says once that an explicit empty mutate leaves the pre-pass nothing to propose', async () => {
+        const lines: string[] = [];
+        await withLlmMutators(
+            { ...dynamicOnly, mutate: [] },
+            { log: line => lines.push(line), projectDir, seams: noFilesSeams() },
+        );
+        expect(lines.filter(l => l === EMPTY_MUTATE_LINE)).toStrictEqual([EMPTY_MUTATE_LINE]);
+        const absent: string[] = [];
+        await withLlmMutators(dynamicOnly, {
+            log: line => absent.push(line),
+            projectDir,
+            seams: noFilesSeams(),
+        });
+        expect(absent).not.toContain(EMPTY_MUTATE_LINE);
+    });
+
+    it.each(ProviderName.options)(
+        'a frozen config builds no provider for %s and still injects the 17 mutators',
+        async provider => {
+            const created: string[] = [];
+            await withLlmMutators(
+                {
+                    llmMutator: {
+                        provider,
+                        heuristics: { enabled: false },
+                        dynamicLLM: { enabled: true, frozen: true },
+                    },
+                },
+                {
+                    log: () => {},
+                    projectDir,
+                    seams: {
+                        createProvider: cfg => {
+                            created.push(cfg.provider);
+                            throw new Error('the provider factory must not be called');
+                        },
+                        readSources: () => Promise.resolve([]),
+                    },
+                },
+            );
+            expect(created).toStrictEqual([]);
+            expect(allMutators.length).toBe(pristine.length + LLM_MUTATOR_NAMES.length);
+        },
+    );
+
+    it('an unfrozen config builds the provider through the seam, once', async () => {
+        const created: string[] = [];
+        await withLlmMutators(dynamicOnly, {
+            log: () => {},
+            projectDir,
+            seams: {
+                createProvider: cfg => {
+                    created.push(cfg.provider);
+                    return new MockProvider();
+                },
+                readSources: () => Promise.resolve([]),
+            },
+        });
+        expect(created).toStrictEqual(['mock']);
     });
 
     it('treats malformed values as absent', async () => {

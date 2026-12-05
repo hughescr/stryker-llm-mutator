@@ -85,13 +85,16 @@ export interface ReadTargetConfigResult {
      */
     excludedMutations?: readonly string[];
     /**
-     * The target's own file-selection settings, verbatim, each present only when
-     * the config file carries a well-formed value for it (see
-     * {@link selectionFromOptions}); an empty object when there is no config file.
-     * The dynamic-LLM pre-pass reads the same files Stryker will mutate, so
-     * `plan.ts` resolves these against the `--mutate` and `--temp-dir` flags.
+     * Reads the target's own file-selection settings, verbatim, each present only
+     * when the config file carries a well-formed value for it (see
+     * {@link selectionFromOptions}); omitted when there is no config file (no
+     * settings, i.e. all Stryker defaults). The dynamic-LLM pre-pass reads the same
+     * files Stryker will mutate, so `plan.ts` resolves these against the `--mutate`
+     * and `--temp-dir` flags. It is a function, called only when that pre-pass runs,
+     * so a run that never needs the settings (dynamicLLM off) never evaluates the
+     * selection keys on the user's config object — a lazy getter there stays unread.
      */
-    selection: MutateSelection;
+    readSelection?: () => MutateSelection;
 }
 
 /** The value as a list of strings when it is exactly that, else `undefined`. */
@@ -120,7 +123,8 @@ function reporterFileName(reporter: unknown): string | undefined {
  * `ignorePatterns`, a string for `tempDirName` and `incrementalFile`, an object
  * with a string `fileName` for `htmlReporter` and `jsonReporter` — so a malformed
  * value counts as absent and takes Stryker's default in `readMutateSources`.
- * An empty `mutate` is kept as given; the reader treats it as absent.
+ * An empty `mutate` is kept as given: as in Stryker, an explicit `[]` selects no
+ * files (only an absent `mutate` takes the default).
  */
 export function selectionFromOptions(options: Record<string, unknown>): MutateSelection {
     return definedSelection({
@@ -218,7 +222,7 @@ export async function readTargetConfig(
     const configFilePath = await resolveConfigFilePath(projectDir, configFileOverride);
 
     if (configFilePath === undefined) {
-        return { config: llmMutatorConfigSchema.parse({}), selection: {} };
+        return { config: llmMutatorConfigSchema.parse({}) };
     }
 
     const rawOptions = await loadRawOptions(configFilePath);
@@ -229,6 +233,6 @@ export async function readTargetConfig(
         config,
         configFilePath,
         ...(excludedMutations === undefined ? {} : { excludedMutations }),
-        selection: selectionFromOptions(rawOptions),
+        readSelection: () => selectionFromOptions(rawOptions),
     };
 }

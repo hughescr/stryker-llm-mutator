@@ -116,6 +116,11 @@ async function withProject<T>(
     }
 }
 
+/** The file-selection settings `readTargetConfig` hands out for the project (read on demand). */
+async function selectionOf(projectDir: string): Promise<unknown> {
+    return (await readTargetConfig(projectDir)).readSelection?.();
+}
+
 describe('readTargetConfig — selection surfaced (the pre-pass reads what Stryker mutates)', () => {
     it("returns the config's own file-selection settings verbatim from a .json config", async () => {
         await withProject(
@@ -129,7 +134,7 @@ describe('readTargetConfig — selection surfaced (the pre-pass reads what Stryk
                 jsonReporter: { fileName: 'out/r.json' },
             }),
             async projectDir => {
-                expect((await readTargetConfig(projectDir)).selection).toStrictEqual({
+                expect(await selectionOf(projectDir)).toStrictEqual({
                     mutate: ['lib/**/*.ts', '!lib/x.ts'],
                     ignorePatterns: ['**', '!lib/**'],
                     tempDirName: 'tmp-stryker',
@@ -146,7 +151,7 @@ describe('readTargetConfig — selection surfaced (the pre-pass reads what Stryk
             'stryker.config.mjs',
             "export default { mutate: ['app/**/*.ts'], tempDirName: 't' };\n",
             async projectDir => {
-                expect((await readTargetConfig(projectDir)).selection).toStrictEqual({
+                expect(await selectionOf(projectDir)).toStrictEqual({
                     mutate: ['app/**/*.ts'],
                     tempDirName: 't',
                 });
@@ -154,23 +159,50 @@ describe('readTargetConfig — selection surfaced (the pre-pass reads what Stryk
         );
     });
 
-    it('returns an empty mutate array as-is (the reader decides it means the default)', async () => {
+    it('returns an explicit empty mutate array as-is (Stryker then mutates no files)', async () => {
         await withProject(
             'stryker.config.json',
             JSON.stringify({ mutate: [] }),
             async projectDir => {
-                expect((await readTargetConfig(projectDir)).selection).toStrictEqual({
-                    mutate: [],
-                });
+                expect(await selectionOf(projectDir)).toStrictEqual({ mutate: [] });
             },
         );
     });
 
-    it('has no keys for settings that are absent, or when there is no config file', async () => {
+    it('has no keys for settings that are absent', async () => {
         await withProject('stryker.config.json', JSON.stringify({}), async projectDir => {
-            expect((await readTargetConfig(projectDir)).selection).toStrictEqual({});
+            expect(await selectionOf(projectDir)).toStrictEqual({});
         });
-        expect((await readTargetConfig(dir('empty-dir'))).selection).toStrictEqual({});
+    });
+
+    it('offers no selection reader when there is no config file (no settings: all defaults)', async () => {
+        const result = await readTargetConfig(dir('empty-dir'));
+        expect('readSelection' in result).toBe(false);
+    });
+
+    it('does not evaluate the selection settings until the reader is called', async () => {
+        const reads = globalThis as unknown as Record<string, unknown>;
+        reads.__strykerLlmSelectionReads = 0;
+        try {
+            await withProject(
+                'stryker.config.mjs',
+                'export default {\n' +
+                    '  get mutate() { globalThis.__strykerLlmSelectionReads += 1; return ["a/**"]; },\n' +
+                    '  get htmlReporter() { globalThis.__strykerLlmSelectionReads += 1; return { fileName: "r.html" }; },\n' +
+                    '};\n',
+                async projectDir => {
+                    const result = await readTargetConfig(projectDir);
+                    expect(reads.__strykerLlmSelectionReads).toBe(0);
+                    expect(result.readSelection?.()).toStrictEqual({
+                        mutate: ['a/**'],
+                        htmlReporterFileName: 'r.html',
+                    });
+                    expect(reads.__strykerLlmSelectionReads).toBe(2);
+                },
+            );
+        } finally {
+            delete reads.__strykerLlmSelectionReads;
+        }
     });
 });
 

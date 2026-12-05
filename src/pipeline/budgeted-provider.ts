@@ -71,6 +71,28 @@ export class BudgetExceededError extends Error {
     }
 }
 
+/**
+ * The inner provider of a FROZEN (cache-only) run: it stands in for the real one so
+ * a run that never calls a model builds no model client and needs no credentials.
+ * A `cacheOnly` {@link createBudgetedProvider} answers every call itself (a hit from
+ * the cache, a miss as an empty-candidates result) and never delegates, so this
+ * provider is unreachable; if a call does reach it, that is a bug in the wrapper and
+ * it rejects loudly rather than fabricating a result.
+ */
+export function createUnreachableProvider(): LLMProvider {
+    return {
+        name: 'unreachable',
+        generate<T>(): Promise<ProviderResult<T>> {
+            return Promise.reject(
+                new Error(
+                    'internal error: a frozen (cache-only) run reached the LLM provider; ' +
+                        'the cache-only wrapper must answer every call itself.',
+                ),
+            );
+        },
+    };
+}
+
 /** Construction options for {@link createBudgetedProvider}. */
 export interface BudgetedProviderOptions {
     /** The content-addressed cache consulted before every call. */

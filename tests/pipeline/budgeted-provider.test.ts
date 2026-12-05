@@ -15,8 +15,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { CostAccumulator, MockProvider, ResponseCache } from '../../src/llm/index';
-import { BudgetExceededError, createBudgetedProvider } from '../../src/pipeline/budgeted-provider';
-import type { JsonSchema, ProviderRequest } from '../../src/llm/types';
+import {
+    BudgetExceededError,
+    createBudgetedProvider,
+    createUnreachableProvider,
+} from '../../src/pipeline/budgeted-provider';
+import type { JsonSchema, LLMProvider, ProviderRequest } from '../../src/llm/types';
 
 const SCHEMA: JsonSchema = { type: 'object' };
 
@@ -40,7 +44,7 @@ describe('createBudgetedProvider', () => {
     });
 
     function wrap(
-        inner: MockProvider,
+        inner: LLMProvider,
         over: Partial<Parameters<typeof createBudgetedProvider>[1]> = {},
     ) {
         return createBudgetedProvider(inner, {
@@ -143,6 +147,32 @@ describe('createBudgetedProvider', () => {
         }
         expect(thrown).toBeInstanceOf(BudgetExceededError);
         expect((thrown as BudgetExceededError).reason).toBe('maxLlmCallsPerRun');
+    });
+
+    describe('createUnreachableProvider (the inert inner of a frozen run)', () => {
+        it('has a fixed name, so a frozen wrapper names itself frozen(unreachable)', () => {
+            expect(createUnreachableProvider().name).toBe('unreachable');
+            expect(wrap(createUnreachableProvider(), { cacheOnly: true }).name).toBe(
+                'frozen(unreachable)',
+            );
+        });
+
+        it('rejects with a clear internal error if a call ever reaches it', async () => {
+            await expect(createUnreachableProvider().generate(req())).rejects.toThrow(
+                'internal error: a frozen (cache-only) run reached the LLM provider; ' +
+                    'the cache-only wrapper must answer every call itself.',
+            );
+        });
+
+        it('is never reached by a cache-only wrapper, on a hit or a miss', async () => {
+            const warm = wrap(new MockProvider({ responder: () => ({ v: 1 }), costUsd: 0.1 }));
+            await warm.generate(req({ prompt: 'seed' }));
+            const frozen = wrap(createUnreachableProvider(), { cacheOnly: true });
+            const hit = await frozen.generate<{ v: number }>(req({ prompt: 'seed' }));
+            expect(hit.value).toEqual({ v: 1 });
+            const miss = await frozen.generate<{ candidates: unknown[] }>(req({ prompt: 'other' }));
+            expect(miss.value).toEqual({ candidates: [] });
+        });
     });
 
     describe('frozen-set / cache-only mode', () => {
