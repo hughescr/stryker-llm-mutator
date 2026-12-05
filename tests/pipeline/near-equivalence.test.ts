@@ -137,6 +137,21 @@ describe('isNearEquivalent — comments, identifiers and parse levels', () => {
         expect(isNearEquivalent(original, replacement)).toBe(true);
     });
 
+    it('ignores the order the parser lays out equivalent modifiers in (and its mirror)', () => {
+        // The parser assigns `accessibility`/`declare` onto the node in SOURCE order,
+        // so only a key-sorted canonical form treats the two spellings as one.
+        const a = 'class { public declare x: string; }';
+        const b = 'class { declare public x: string; }';
+        expect(isNearEquivalent(a, b)).toBe(true);
+        expect(isNearEquivalent(b, a)).toBe(true);
+    });
+
+    it('ignores line breaks and escapes in identifiers (a node `loc` is position + name only)', () => {
+        // `loc.identifierName` is the identifier's decoded `name`, which the canon
+        // already holds, so a node's `loc` adds nothing once its positions are gone.
+        expect(isNearEquivalent('\\u0061\n+\n  b', 'a + b')).toBe(true);
+    });
+
     it('ignores a null field such as a bare `return`', () => {
         expect(isNearEquivalent('return;', 'return ;')).toBe(true);
     });

@@ -228,6 +228,21 @@ describe('runPrePass exact behaviour', () => {
             },
         );
 
+        it('runs the waves over a snapshot of the queue, so growing the given array mid-run adds nothing', async () => {
+            const queue = targets.slice(0, 2);
+            const { provider, seen } = scripted([[cand('a - 1', 'dec')]]);
+            const growing: LLMProvider = {
+                name: 'growing',
+                generate<T>(request: ProviderRequest): Promise<ProviderResult<T>> {
+                    queue.push(target('/abs/a.ts', 9, 'late'));
+                    return provider.generate<T>(request);
+                },
+            };
+            const result = await runPrePass(budgeted(growing), queue, cfg(), { cost });
+            expect(result.callsIssued).toBe(2);
+            expect(seen).toHaveLength(2);
+        });
+
         it('treats every target as paid when there is no probe, and stops the queue at the first stop', async () => {
             const { provider, seen } = scripted([[cand('a - 1', 'dec')]]);
             const capped = createBudgetedProvider(provider, {

@@ -622,6 +622,64 @@ describe('alignCandidateRange — placement rules apply only to chain nodes', ()
     });
 });
 
+/*
+ * Both walks prune to the subtrees that can hold the target. That is observable:
+ * a comment is yielded as a child of the node it is attached to yet can lie
+ * outside that node's span, and an unpruned recursive walk descends into every
+ * unrelated subtree (so a deep expression elsewhere in the file overflows the stack).
+ */
+describe('alignCandidateRange — the walks only descend where the target can be', () => {
+    it('does not match a comment attached to a node whose span does not hold it', () => {
+        // `/* note */` is a leading comment of `x`, but lies outside `x`'s span.
+        const file = '/* note */ x;';
+        expect(alignCandidateRange(file, 0, file.length, '/* note */')).toEqual({
+            dropped: true,
+            reason: 'non-node-aligned',
+        });
+    });
+
+    it('does not match a comment attached to a node inside the function that lies outside that node', () => {
+        const file = 'function f() { a; /* note */ b; }';
+        expect(alignCandidateRange(file, 0, file.length, '/* note */')).toEqual({
+            dropped: true,
+            reason: 'non-node-aligned',
+        });
+    });
+
+    /**
+     * A function with an unrelated, very deeply nested expression butted right up
+     * against each end of it (no gap, so the statement before ENDS exactly where
+     * the function starts and the one after STARTS exactly where it ends). 24000
+     * operands is ~1.6x the depth at which an unpruned recursive walk overflows the
+     * stack (it fails between ~12000 and ~16000 under Bun), so the margin is generous.
+     */
+    const FN = 'function f(x) { return x + 2; }';
+    const deepStatement = (name: string): string => `const ${name} = ${'x+'.repeat(24000)}x;`;
+    const BEFORE = deepStatement('g');
+    const FILE = `${BEFORE}${FN}${deepStatement('h')}`;
+    const FN_END = BEFORE.length + FN.length;
+    const EXPECTED_RANGE = {
+        start: { line: 0, column: BEFORE.length + 23 },
+        end: { line: 0, column: BEFORE.length + 28 },
+    };
+
+    it('does not walk an unrelated deep expression when matching a span exactly', () => {
+        expect(alignCandidateRange(FILE, BEFORE.length, FN_END, 'x + 2')).toEqual({
+            range: EXPECTED_RANGE,
+            original: 'x + 2',
+            recovered: false,
+        });
+    });
+
+    it('does not walk an unrelated deep expression when matching by shape', () => {
+        expect(alignCandidateRange(FILE, BEFORE.length, FN_END, 'x+2')).toEqual({
+            range: EXPECTED_RANGE,
+            original: 'x + 2',
+            recovered: true,
+        });
+    });
+});
+
 describe('alignCandidateRange — parse strictness', () => {
     it('throws on a file with a recoverable syntax error instead of aligning against a patched AST', () => {
         const file = 'function f() {\n    let a = 1;\n    let a = 2;\n    return a;\n}\n';

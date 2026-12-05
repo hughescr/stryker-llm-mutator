@@ -368,7 +368,15 @@ function processProposeResult(
     return undefined;
 }
 
-/** Split `targets` into consecutive waves of at most `size` (the last may be shorter). */
+/**
+ * Split `targets` into consecutive waves of at most `size` (the last may be
+ * shorter). Every wave is COPIED out of `targets` here, up front: the pre-pass
+ * runs its waves over this snapshot, so nothing that later touches the array it
+ * was given can add, drop or reorder a wave's targets. (Nothing in the pre-pass
+ * does — `targets` is `readonly` and only ever read — so this pins that, rather
+ * than changes it.) `size` is a positive integer (`parallelBatches` in the
+ * config schema); a non-positive one yields no waves.
+ */
 function toWaves(targets: readonly ProposeTarget[], size: number): ProposeTarget[][] {
     return [...targets.keys()]
         .filter(index => index % size === 0)
@@ -492,6 +500,9 @@ export async function runPrePass(
     };
 
     const cached = isCached === undefined ? [] : targets.filter(t => isCached(t));
+    // Without a probe `paid` IS the caller's array, but then `cached` is empty (no
+    // replay `await` runs first) and `toWaves` copies the waves out of it at once,
+    // so the alias is never read after anything could have changed it.
     const paid = isCached === undefined ? targets : targets.filter(t => !isCached(t));
 
     let stopReason: PrePassStopReason = 'queue-exhausted';

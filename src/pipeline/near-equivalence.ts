@@ -102,10 +102,13 @@ const LITERAL_TYPES = new Set(['NumericLiteral', 'StringLiteral', 'BigIntLiteral
  *     for all other nodes, DROP `extra` (it only carries source-text trivia),
  *   • recurse into child nodes; an array is walked like an object keyed by index.
  *
- * Keys keep the parser's insertion order, which is deterministic for a given
- * syntax: a spelling that the parser lays out differently is KEPT, never
- * false-dropped. A node's `loc` needs no strip of its own — its positions sit
- * under `start`/`end`, and the rest is the identifier's own name.
+ * Keys are visited SORTED: the parser assigns some fields in SOURCE order
+ * (`public declare x` vs `declare public x` set `accessibility`/`declare` in
+ * opposite orders), and `JSON.stringify` would otherwise tell equal nodes apart.
+ * A node's `loc` needs no strip of its own — its positions sit under
+ * `start`/`end` (both stripped), and the only other thing the parser puts there
+ * is `loc.identifierName`, set solely on an `Identifier` right beside its
+ * `name` (which the canon already holds), so it can never tell two nodes apart.
  *
  * The output is a plain JSON-serializable structure; two nodes are
  * near-equivalent iff their canonical forms `JSON.stringify` equal.
@@ -128,7 +131,7 @@ function canonicalize(value: unknown): unknown {
 
     const out: Record<string, unknown> = {};
     const keepExtra = typeof node.type === 'string' && LITERAL_TYPES.has(node.type);
-    for (const key of Object.keys(node)) {
+    for (const key of Object.keys(node).sort()) {
         if (isTriviaKey(key) || (key === 'extra' && !keepExtra)) {
             continue;
         }

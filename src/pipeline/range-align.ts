@@ -203,12 +203,15 @@ function offsetsOf(node: AnyNode): { start: number; end: number } {
  * one wins) together with its ancestor chain, or `undefined` when no node aligns
  * exactly to the located substring.
  *
- * The walk visits every node rather than pruning to the subtrees that contain
- * the target: the file was just parsed in full, so the extra visits cost far
- * less than the parse, and a node can only match by span equality anyway.
+ * The walk descends only into nodes whose span CONTAINS the target. That is
+ * behaviour, not just speed: an attached comment is yielded as a child of its
+ * node yet can lie outside that node's span (a block comment right before `x`
+ * is a leading comment of `x`), so an unpruned walk would match it; and it keeps
+ * a deep expression elsewhere in the file from being recursed into at all.
  * `@babel/parser` always populates numeric `start`/`end` AND a `loc` on every
  * node, including the `Program` root; the `?? -Infinity` fallback makes a (never-
- * observed) missing offset simply fail the exact-match test.
+ * observed) missing offset simply fail BOTH the exact-match and the containment
+ * test, so such a node neither matches nor is descended into.
  */
 function findExactSpanNode(root: AnyNode, absStart: number, absEnd: number): SpanMatch | undefined {
     let match: SpanMatch | undefined;
@@ -220,11 +223,17 @@ function findExactSpanNode(root: AnyNode, absStart: number, absEnd: number): Spa
         if (start === absStart && end === absEnd) {
             match = { node: node as LocatedNode, ancestors: [...lineage].reverse() };
         }
-        lineage.push(node);
-        for (const child of childNodes(node)) {
-            visit(child);
+        // Descend only into a node whose span CONTAINS the target. Observable, not
+        // just a saving: an attached comment is yielded as a child yet can lie
+        // outside its node's span, and a deep expression elsewhere in the file
+        // would otherwise be walked (and overflow the stack) for nothing.
+        if (start <= absStart && end >= absEnd) {
+            lineage.push(node);
+            for (const child of childNodes(node)) {
+                visit(child);
+            }
+            lineage.pop();
         }
-        lineage.pop();
     };
     visit(root);
     return match;
@@ -236,9 +245,9 @@ function findExactSpanNode(root: AnyNode, absStart: number, absEnd: number): Spa
  * note in the module header). Each hit carries its ancestor chain, parent first,
  * so it can be placement-checked exactly like an exact-span match. Only nodes
  * lying wholly inside the function are compared, and a matched node's children
- * are not descended into (a shape cannot equal a shape strictly inside it). Like
- * {@link findExactSpanNode} the walk does not prune to the function's subtree:
- * the span test alone decides, and the parse already cost more than the visits.
+ * are not descended into (a shape cannot equal a shape strictly inside it). Nodes
+ * that do not overlap the function are pruned unvisited, so an unrelated deep
+ * expression elsewhere in the file is never recursed into.
  */
 function findShapeMatches(
     root: AnyNode,
@@ -250,6 +259,12 @@ function findShapeMatches(
     const lineage: AnyNode[] = [];
     const visit = (node: AnyNode): void => {
         const { start, end } = offsetsOf(node);
+        // Nothing inside this node can lie inside the function if it does not
+        // overlap it (and a deep expression elsewhere must not be walked at all).
+        // Stryker disable next-line EqualityOperator: `<=`->`<` / `>=`->`>` only let the walk enter a node that ends AT the function's start / starts AT its end; nothing inside it can lie within the function unless it has zero width, and no zero-width node has an expression's shape, so the matches are unchanged (the other flips, `<=`->`>` and `>=`->`<`, are killed by the span-boundary and deep-expression tests).
+        if (end <= fnStart || start >= fnEnd) {
+            return;
+        }
         if (start >= fnStart && end <= fnEnd && nodeShape(node) === shape) {
             matches.push({ node: node as LocatedNode, ancestors: [...lineage].reverse() });
             return;
