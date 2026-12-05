@@ -129,7 +129,7 @@ const cfg = llmMutatorConfigSchema.parse({
     dynamicLLM: { enabled: true, diminishingReturns: { minYieldPerCall: 0 } },
 });
 
-const files = await readMutateSources(projectDir, values.mutate);
+const files = await readMutateSources(projectDir, { mutate: values.mutate });
 const { targets } = buildProposeTargets(files, cfg);
 await runPrePass(migrator, targets, cfg, { cost: new CostAccumulator() });
 

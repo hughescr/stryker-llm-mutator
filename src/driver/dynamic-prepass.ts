@@ -2,7 +2,7 @@
  * The dynamic-LLM PRE-PASS step shared by the `stryker-llm` CLI driver
  * (`execute.ts`) and the `withLlmMutators(...)` config wrapper
  * (`with-llm-mutators.ts`): effective-frozen resolution → credential fail-fast →
- * budgeted provider → mutate-glob source read → `buildLlmMutator`. One
+ * budgeted provider → source read of the files Stryker will mutate → `buildLlmMutator`. One
  * implementation, so the two entry paths cannot drift.
  *
  * It imports NO Stryker core (the CLI's `run.ts` is the only module that does), so
@@ -19,7 +19,7 @@ import { createProvider } from '../llm/factory';
 import { createBudgetedProvider } from '../pipeline/budgeted-provider';
 import type { SourceFileInput } from '../pipeline/targeting';
 import { assertLlmCredentials, buildLlmMutator, type BuildLlmMutatorResult } from './gate';
-import { readMutateSources } from './read-sources';
+import { type MutateSelection, readMutateSources } from './read-sources';
 
 /** The notice logged when a run is frozen (cache-only). */
 export const FROZEN_MODE_LINE =
@@ -51,8 +51,12 @@ export interface DynamicPrePassInput {
     config: LlmMutatorConfig;
     /** The project root: `mutate` globs, the cache dir and absolute fileNames resolve against it. */
     projectDir: string;
-    /** The resolved Stryker `mutate` globs, or `undefined`/empty for the default set. */
-    mutate: readonly string[] | undefined;
+    /**
+     * The Stryker config values that decide which files the pre-pass reads (`mutate`,
+     * `ignorePatterns`, the temp dir, the incremental and report files); an absent
+     * value means Stryker's default.
+     */
+    selection: MutateSelection;
     /** The CLI `--frozen` override, or `undefined` to let `config.dynamicLLM.frozen` stand. */
     frozen: boolean | undefined;
     /** Note sink (budget notes, targeting notes, the frozen notice). */
@@ -65,11 +69,8 @@ export interface DynamicPrePassInput {
 export interface DynamicPrePassSeams {
     /** Construct the (un-budgeted) provider the config selects. */
     createProvider: (config: LlmMutatorConfig) => LLMProvider;
-    /** Read the `mutate`-glob sources. */
-    readSources: (
-        projectDir: string,
-        patterns: readonly string[] | undefined,
-    ) => Promise<SourceFileInput[]>;
+    /** Read the sources Stryker will mutate. */
+    readSources: (projectDir: string, selection: MutateSelection) => Promise<SourceFileInput[]>;
 }
 
 const REAL_SEAMS: DynamicPrePassSeams = {
@@ -89,7 +90,7 @@ export async function runDynamicPrePass(
     input: DynamicPrePassInput,
     seams: DynamicPrePassSeams = REAL_SEAMS,
 ): Promise<BuildLlmMutatorResult> {
-    const { config, projectDir, mutate, log, env = process.env } = input;
+    const { config, projectDir, selection, log, env = process.env } = input;
     const frozen = resolveFrozen(input.frozen, config);
     assertLlmCredentials(config, env, frozen);
 
@@ -111,7 +112,7 @@ export async function runDynamicPrePass(
     if (frozen) {
         log(FROZEN_MODE_LINE);
     }
-    const files = await seams.readSources(projectDir, mutate);
+    const files = await seams.readSources(projectDir, selection);
     // `cache` + `frozen` drive MONOTONE targeting: every already-cached function is
     // always (freely) re-proposed; the caps bound only the new, paid ones.
     return buildLlmMutator(config, {

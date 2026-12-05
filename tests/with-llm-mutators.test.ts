@@ -17,6 +17,7 @@ import { join } from 'node:path';
 import type { LlmMutatorConfigInput } from '../src/config';
 import type { DynamicPrePassSeams } from '../src/driver/dynamic-prepass';
 import { MissingCredentialsError } from '../src/driver/gate';
+import type { MutateSelection } from '../src/driver/read-sources';
 import { withLlmMutators } from '../src/with-llm-mutators';
 import { allMutators } from '../src/instrumenter-registry';
 import { MockProvider } from '../src/llm/index';
@@ -331,55 +332,80 @@ function classify(items, threshold) {
     });
 
     it('hands the project dir to source reading', async () => {
-        const reads: [string, readonly string[] | undefined][] = [];
+        const reads: [string, MutateSelection][] = [];
         await withLlmMutators(dynamicOnly, {
             log: () => {},
             projectDir,
             seams: {
                 ...noFilesSeams(),
-                readSources: (dir, patterns) => {
-                    reads.push([dir, patterns]);
+                readSources: (dir, selection) => {
+                    reads.push([dir, selection]);
                     return Promise.resolve([]);
                 },
             },
         });
-        expect(reads).toStrictEqual([[projectDir, undefined]]);
+        expect(reads).toStrictEqual([[projectDir, {}]]);
     });
 
-    /** Run the wrapper and return the `patterns` argument source reading received. */
-    async function patternsSeenFor(
-        mutate: unknown,
-    ): Promise<readonly string[] | undefined | 'not-called'> {
-        let seen: readonly string[] | undefined | 'not-called' = 'not-called';
+    /** Run the wrapper over `dynamicOnly` plus `extra` Stryker options; return the selection source reading received. */
+    async function selectionSeenFor(extra: Record<string, unknown>): Promise<MutateSelection> {
+        let seen: MutateSelection | undefined;
         await withLlmMutators(
-            { ...dynamicOnly, ...(mutate === undefined ? {} : { mutate: mutate as string[] }) },
+            { ...dynamicOnly, ...extra },
             {
                 log: () => {},
                 projectDir,
                 seams: {
                     ...noFilesSeams(),
-                    readSources: (_dir, patterns) => {
-                        seen = patterns;
+                    readSources: (_dir, selection) => {
+                        seen = selection;
                         return Promise.resolve([]);
                     },
                 },
             },
         );
-        return seen;
+        return seen ?? {};
     }
 
     it("hands the wrapped config's own mutate globs to source reading", async () => {
         const mutate = ['src/**/*.ts', '!src/index.ts', 'tools/**/*.ts'];
-        expect(await patternsSeenFor(mutate)).toStrictEqual(mutate);
+        expect(await selectionSeenFor({ mutate })).toStrictEqual({ mutate });
+    });
+
+    it("hands the wrapped config's ignorePatterns, temp dir, incremental file and reporter files too", async () => {
+        const options = {
+            mutate: ['src/**/*.ts', '!src/index.ts', 'tools/**/*.ts'],
+            ignorePatterns: ['**', '!src/**/*.ts', '!tests/**/*.ts', '!tools/**/*.ts'],
+            tempDirName: '.my-tmp',
+            incrementalFile: 'out/inc.json',
+            htmlReporter: { fileName: 'out/r.html' },
+            jsonReporter: { fileName: 'out/r.json' },
+        };
+        expect(await selectionSeenFor(options)).toStrictEqual({
+            mutate: options.mutate,
+            ignorePatterns: options.ignorePatterns,
+            tempDirName: '.my-tmp',
+            incrementalFile: 'out/inc.json',
+            htmlReporterFileName: 'out/r.html',
+            jsonReporterFileName: 'out/r.json',
+        });
     });
 
     it('hands an empty mutate array through (the reader applies the default set)', async () => {
-        expect(await patternsSeenFor([])).toStrictEqual([]);
+        expect(await selectionSeenFor({ mutate: [] })).toStrictEqual({ mutate: [] });
     });
 
-    it('treats a non-array mutate as absent', async () => {
-        expect(await patternsSeenFor('src/**/*.ts')).toBeUndefined();
-        expect(await patternsSeenFor(null)).toBeUndefined();
+    it('treats malformed values as absent', async () => {
+        expect(
+            await selectionSeenFor({
+                mutate: 'src/**/*.ts',
+                ignorePatterns: null,
+                tempDirName: 3,
+                incrementalFile: ['x'],
+                htmlReporter: 'r.html',
+                jsonReporter: { fileName: 3 },
+            }),
+        ).toStrictEqual({});
     });
 
     it('injects with augment semantics: built-ins stay registered', async () => {

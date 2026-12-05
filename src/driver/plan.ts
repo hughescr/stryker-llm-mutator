@@ -18,6 +18,7 @@ import { expandExcludedMutations } from '../directive-alias';
 import type { NodeMutator } from '../mutators/index';
 import type { RunOptions, InjectionMode } from './cli-args';
 import { gateSwitches, type GatePlan } from './gate';
+import { definedSelection, type MutateSelection } from './read-sources';
 import { type HeuristicSelection, selectHeuristicMutators } from './select-mutators';
 
 /**
@@ -75,12 +76,13 @@ export interface RunPlan {
     /** The partial Stryker options assembled from the flags + resolved config file. */
     strykerOptions: PartialStrykerOptions;
     /**
-     * The `mutate` globs the dynamic-LLM pre-pass reads: the files Stryker will
-     * mutate. Unlike `strykerOptions.mutate` (the flag only, so Stryker applies the
-     * config file itself), this folds in the target config's own `mutate`. See
-     * {@link resolvePrePassMutate}.
+     * The settings that decide which files the dynamic-LLM pre-pass reads: the files
+     * Stryker will mutate. Unlike `strykerOptions` (the flags only, so Stryker
+     * applies the config file itself), this folds in the target config's own
+     * `mutate`, `ignorePatterns`, temp dir, incremental file and report files. See
+     * {@link resolvePrePassSelection}.
      */
-    prePassMutate: readonly string[] | undefined;
+    prePassSelection: MutateSelection;
 }
 
 /**
@@ -99,6 +101,27 @@ export function resolvePrePassMutate(
         return flagMutate;
     }
     return configMutate !== undefined && configMutate.length > 0 ? configMutate : undefined;
+}
+
+/**
+ * The file-selection settings the pre-pass must read so it covers the files
+ * Stryker will mutate: the target config's own settings, except that the
+ * `--mutate` flag (see {@link resolvePrePassMutate}) and the `--temp-dir` flag
+ * override the config's `mutate` and `tempDirName`. A setting neither source sets
+ * stays absent, which `readMutateSources` reads as Stryker's default. PURE.
+ *
+ * @param opts The parsed CLI run options (only the two selection flags are read).
+ * @param target The target config's own settings (from `readTargetConfig`).
+ */
+export function resolvePrePassSelection(
+    opts: Pick<RunOptions, 'mutate' | 'tempDirName'>,
+    target: MutateSelection,
+): MutateSelection {
+    return definedSelection({
+        ...target,
+        mutate: resolvePrePassMutate(opts.mutate, target.mutate),
+        tempDirName: opts.tempDirName ?? target.tempDirName,
+    });
 }
 
 /**
@@ -146,16 +169,16 @@ function buildStrykerOptions(
  * @param targetExcludedMutations The target config's own `excludedMutations`
  *   list (from `readTargetConfig`), or `undefined` when it has none. A bare
  *   `llm` in it is expanded to every `Llm<Category>` on a dynamic-LLM run.
- * @param targetMutate The target config's own `mutate` list (from
- *   `readTargetConfig`), or `undefined` when it has none; it feeds
- *   {@link RunPlan.prePassMutate} only — Stryker reads the file's value itself.
+ * @param targetSelection The target config's own file-selection settings (from
+ *   `readTargetConfig`); they feed {@link RunPlan.prePassSelection} only —
+ *   Stryker reads the file's values itself.
  */
 export function buildRunPlan(
     opts: RunOptions,
     config: LlmMutatorConfig,
     configFilePath: string | undefined,
     targetExcludedMutations?: readonly string[],
-    targetMutate?: readonly string[],
+    targetSelection: MutateSelection = {},
 ): RunPlan {
     const gate = gateSwitches(config);
     const selection = selectHeuristicMutators(config.heuristics);
@@ -189,6 +212,6 @@ export function buildRunPlan(
         injectedMutators,
         mode,
         strykerOptions: buildStrykerOptions(opts, configFilePath, gate, targetExcludedMutations),
-        prePassMutate: resolvePrePassMutate(opts.mutate, targetMutate),
+        prePassSelection: resolvePrePassSelection(opts, targetSelection),
     };
 }

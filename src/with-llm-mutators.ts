@@ -56,6 +56,8 @@ import {
     type LlmMutatorConfig,
     type LlmMutatorConfigInput,
 } from './config';
+import { selectionFromOptions } from './driver/config-reader';
+import type { MutateSelection } from './driver/read-sources';
 import { selectHeuristicMutators } from './driver/select-mutators';
 import { gateSwitches } from './driver/gate';
 import {
@@ -177,9 +179,10 @@ export async function withLlmMutators<T extends WithLlmMutatorsConfig>(
         await runDynamicLlmPrePass(
             cfg,
             options.projectDir ?? process.cwd(),
-            // The wrapped config's own `mutate` (Stryker requires an array; anything
-            // else counts as absent). Empty/absent → the reader's default set, as on the CLI path.
-            Array.isArray(config.mutate) ? config.mutate : undefined,
+            // The wrapped config's own file-selection settings (`mutate`,
+            // `ignorePatterns`, temp dir, incremental and report files); a malformed
+            // or absent value takes Stryker's default, as on the CLI path.
+            selectionFromOptions(config),
             log,
             options.seams,
         );
@@ -214,7 +217,7 @@ export async function withLlmMutators<T extends WithLlmMutatorsConfig>(
 async function runDynamicLlmPrePass(
     cfg: LlmMutatorConfig,
     projectDir: string,
-    mutate: readonly string[] | undefined,
+    selection: MutateSelection,
     log: WithLlmMutatorsLog,
     seams: DynamicPrePassSeams | undefined,
 ): Promise<void> {
@@ -222,7 +225,7 @@ async function runDynamicLlmPrePass(
     // provider + source read + pre-pass: the step the CLI driver shares. The
     // wrapper has no `--frozen` flag, so the config's own `frozen` stands.
     const built = await runDynamicPrePass(
-        { config: cfg, projectDir, mutate, frozen: undefined, log },
+        { config: cfg, projectDir, selection, frozen: undefined, log },
         seams,
     );
     // The bookkeeper alias makes a plain `// Stryker disable … llm` cover every

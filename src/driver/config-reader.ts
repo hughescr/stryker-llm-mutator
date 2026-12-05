@@ -17,9 +17,10 @@
  *
  * Because `.strict()` is on the `llmMutator` object and we parse ONLY that
  * sub-object (never the whole `StrykerOptions`), unknown top-level Stryker keys
- * are irrelevant here. TWO other top-level keys are surfaced verbatim, never
- * interpreted: `mutate` (so the pre-pass reads the files Stryker will mutate) and
- * `excludedMutations`. Stryker matches it case-sensitively by exact
+ * are irrelevant here. Other top-level keys are surfaced verbatim, never
+ * interpreted: the file-selection settings (`mutate`, `ignorePatterns`,
+ * `tempDirName`, `incrementalFile`, the reporters' `fileName`s — so the pre-pass
+ * reads the files Stryker will mutate) and `excludedMutations`. Stryker matches it case-sensitively by exact
  * mutator name inside the instrumenter, so the plugin must expand a bare `llm`
  * entry to the `Llm<Category>` names BEFORE Stryker sees it (`plan.ts`).
  *
@@ -36,6 +37,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { llmMutatorConfigSchema, type LlmMutatorConfig } from '../config';
+import { definedSelection, type MutateSelection } from './read-sources';
 
 /** Async existence check via `fs/promises.access` (no sync fs — see `no-sync`). */
 async function exists(filePath: string): Promise<boolean> {
@@ -83,13 +85,13 @@ export interface ReadTargetConfigResult {
      */
     excludedMutations?: readonly string[];
     /**
-     * The target's own `mutate` globs, verbatim, when the config file carries an
-     * array of strings under that key (an empty array included — `plan.ts` treats
-     * it as absent); omitted otherwise (absent key, any other shape, or no config
-     * file). The dynamic-LLM pre-pass reads the same files Stryker will mutate, so
-     * `plan.ts` resolves this against the `--mutate` flag.
+     * The target's own file-selection settings, verbatim, each present only when
+     * the config file carries a well-formed value for it (see
+     * {@link selectionFromOptions}); an empty object when there is no config file.
+     * The dynamic-LLM pre-pass reads the same files Stryker will mutate, so
+     * `plan.ts` resolves these against the `--mutate` and `--temp-dir` flags.
      */
-    mutate?: readonly string[];
+    selection: MutateSelection;
 }
 
 /** The value as a list of strings when it is exactly that, else `undefined`. */
@@ -97,6 +99,38 @@ function stringList(value: unknown): string[] | undefined {
     return Array.isArray(value) && value.every(item => typeof item === 'string')
         ? (value as string[])
         : undefined;
+}
+
+/** The value as a string when it is one, else `undefined`. */
+function stringValue(value: unknown): string | undefined {
+    return typeof value === 'string' ? value : undefined;
+}
+
+/** The `fileName` string of a reporter options object, when the value is such an object. */
+function reporterFileName(reporter: unknown): string | undefined {
+    return typeof reporter === 'object' && reporter !== null
+        ? stringValue((reporter as { fileName?: unknown }).fileName)
+        : undefined;
+}
+
+/**
+ * The Stryker settings that decide which files get mutated, read from a raw
+ * options object (a config file's, or the one `withLlmMutators` wraps). Each is
+ * `undefined` unless well-formed — a string list for `mutate` and
+ * `ignorePatterns`, a string for `tempDirName` and `incrementalFile`, an object
+ * with a string `fileName` for `htmlReporter` and `jsonReporter` — so a malformed
+ * value counts as absent and takes Stryker's default in `readMutateSources`.
+ * An empty `mutate` is kept as given; the reader treats it as absent.
+ */
+export function selectionFromOptions(options: Record<string, unknown>): MutateSelection {
+    return definedSelection({
+        mutate: stringList(options.mutate),
+        ignorePatterns: stringList(options.ignorePatterns),
+        tempDirName: stringValue(options.tempDirName),
+        incrementalFile: stringValue(options.incrementalFile),
+        htmlReporterFileName: reporterFileName(options.htmlReporter),
+        jsonReporterFileName: reporterFileName(options.jsonReporter),
+    });
 }
 
 /**
@@ -184,18 +218,17 @@ export async function readTargetConfig(
     const configFilePath = await resolveConfigFilePath(projectDir, configFileOverride);
 
     if (configFilePath === undefined) {
-        return { config: llmMutatorConfigSchema.parse({}) };
+        return { config: llmMutatorConfigSchema.parse({}), selection: {} };
     }
 
     const rawOptions = await loadRawOptions(configFilePath);
     const llmMutatorRaw = rawOptions.llmMutator ?? {};
     const config = llmMutatorConfigSchema.parse(llmMutatorRaw);
     const excludedMutations = stringList(rawOptions.excludedMutations);
-    const mutate = stringList(rawOptions.mutate);
     return {
         config,
         configFilePath,
         ...(excludedMutations === undefined ? {} : { excludedMutations }),
-        ...(mutate === undefined ? {} : { mutate }),
+        selection: selectionFromOptions(rawOptions),
     };
 }

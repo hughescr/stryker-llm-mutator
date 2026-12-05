@@ -264,7 +264,7 @@ export async function migrateCacheFingerprint(
     const maxCandidates = cfg.dynamicLLM.budget.maxCandidatesPerFile;
     const { log } = options;
 
-    const files = await readMutateSources(projectDir, options.mutate);
+    const files = await readMutateSources(projectDir, { mutate: options.mutate });
     const { targets } = buildProposeTargets(files, uncapped(cfg));
     const keys = await cache.keys();
     log?.(

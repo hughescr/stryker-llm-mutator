@@ -25,6 +25,7 @@ import {
     writeTextFile,
 } from '../../src/driver/execute';
 import { type BuildLlmMutatorResult, MissingCredentialsError } from '../../src/driver/gate';
+import type { MutateSelection } from '../../src/driver/read-sources';
 import { locKeyFromBabelLoc, type LlmMutatorMap } from '../../src/pipeline/llm-map';
 import { heuristicMutators, type NodeMutator } from '../../src/mutators/index';
 import { formatReport } from '../../src/report/reporter';
@@ -87,8 +88,8 @@ function harness(
         config?: Record<string, unknown>;
         configFilePath?: string;
         excludedMutations?: readonly string[];
-        /** The target config file's own `mutate` value, as `readTargetConfig` would surface it. */
-        mutate?: readonly string[];
+        /** The target config file's own selection settings, as `readTargetConfig` would surface them. */
+        selection?: MutateSelection;
         results?: MutantResult[];
         built?: BuildLlmMutatorResult;
         overrides?: Partial<RunDeps>;
@@ -123,7 +124,7 @@ function harness(
                 ...(over.excludedMutations === undefined
                     ? {}
                     : { excludedMutations: over.excludedMutations }),
-                ...(over.mutate === undefined ? {} : { mutate: over.mutate }),
+                selection: over.selection ?? {},
             });
         },
         runDynamicPrePass: input => {
@@ -223,7 +224,7 @@ describe('executeRun — dry run', () => {
         expect(h.calls.prePass).toHaveLength(1);
         const input = h.calls.prePass[0]!;
         expect(input.projectDir).toBe(PROJECT);
-        expect(input.mutate).toStrictEqual(['src/a.ts']);
+        expect(input.selection).toStrictEqual({ mutate: ['src/a.ts'] });
         expect(input.frozen).toBe(true);
         expect(input.config.dynamicLLM.enabled).toBe(true);
         expect(input.log).toBe(h.log);
@@ -246,31 +247,70 @@ describe('executeRun — dry run', () => {
         expect(h.calls.prePass[0]?.frozen).toBe(expected);
     });
 
-    it('with no --mutate and no config mutate the pre-pass gets no mutate (the default set)', async () => {
+    it('with no flags and no config settings the pre-pass gets an empty selection (all Stryker defaults)', async () => {
         const h = harness({ config: DYNAMIC });
         await executeRun(options(), h.log, h.deps);
-        expect(h.calls.prePass[0]?.mutate).toBeUndefined();
+        expect(h.calls.prePass[0]?.selection).toStrictEqual({});
     });
 
     it("with no --mutate the pre-pass gets the target config's own mutate, and Stryker still gets no override", async () => {
-        const h = harness({ config: DYNAMIC, mutate: ['lib/**/*.ts', '!lib/x.ts'] });
+        const h = harness({
+            config: DYNAMIC,
+            selection: { mutate: ['lib/**/*.ts', '!lib/x.ts'] },
+        });
         const { plan } = await executeRun(options({ live: true }), h.log, h.deps);
-        expect(h.calls.prePass[0]?.mutate).toStrictEqual(['lib/**/*.ts', '!lib/x.ts']);
+        expect(h.calls.prePass[0]?.selection).toStrictEqual({
+            mutate: ['lib/**/*.ts', '!lib/x.ts'],
+        });
         expect('mutate' in plan.strykerOptions).toBe(false);
         expect('mutate' in (h.calls.stryker[0] as object)).toBe(false);
     });
 
     it('the --mutate flag beats the config mutate for both the pre-pass and Stryker', async () => {
-        const h = harness({ config: DYNAMIC, mutate: ['lib/**/*.ts'] });
+        const h = harness({ config: DYNAMIC, selection: { mutate: ['lib/**/*.ts'] } });
         await executeRun(options({ live: true, mutate: ['src/a.ts'] }), h.log, h.deps);
-        expect(h.calls.prePass[0]?.mutate).toStrictEqual(['src/a.ts']);
+        expect(h.calls.prePass[0]?.selection).toStrictEqual({ mutate: ['src/a.ts'] });
         expect((h.calls.stryker[0] as { mutate?: string[] }).mutate).toStrictEqual(['src/a.ts']);
     });
 
-    it('an empty config mutate means the default set for the pre-pass', async () => {
-        const h = harness({ config: DYNAMIC, mutate: [] });
+    it('an empty config mutate means no mutate for the pre-pass (the default set)', async () => {
+        const h = harness({ config: DYNAMIC, selection: { mutate: [] } });
         await executeRun(options(), h.log, h.deps);
-        expect(h.calls.prePass[0]?.mutate).toBeUndefined();
+        expect(h.calls.prePass[0]?.selection).toStrictEqual({});
+    });
+
+    it("hands the pre-pass the config's ignorePatterns, temp dir, incremental file and report files", async () => {
+        const selection: MutateSelection = {
+            mutate: ['src/**/*.ts'],
+            ignorePatterns: ['**', '!src/**/*.ts'],
+            tempDirName: 'cfg-tmp',
+            incrementalFile: 'cfg/inc.json',
+            htmlReporterFileName: 'cfg/r.html',
+            jsonReporterFileName: 'cfg/r.json',
+        };
+        const h = harness({ config: DYNAMIC, selection });
+        await executeRun(options(), h.log, h.deps);
+        expect(h.calls.prePass[0]?.selection).toStrictEqual(selection);
+    });
+
+    it('the --temp-dir flag beats the config tempDirName for the pre-pass and for Stryker', async () => {
+        const h = harness({
+            config: DYNAMIC,
+            selection: { tempDirName: 'cfg-tmp', ignorePatterns: ['x'] },
+        });
+        await executeRun(options({ live: true, tempDirName: 'flag-tmp' }), h.log, h.deps);
+        expect(h.calls.prePass[0]?.selection).toStrictEqual({
+            tempDirName: 'flag-tmp',
+            ignorePatterns: ['x'],
+        });
+        expect((h.calls.stryker[0] as { tempDirName?: string }).tempDirName).toBe('flag-tmp');
+    });
+
+    it('without --temp-dir the config tempDirName reaches the pre-pass and Stryker gets no override', async () => {
+        const h = harness({ config: DYNAMIC, selection: { tempDirName: 'cfg-tmp' } });
+        await executeRun(options({ live: true }), h.log, h.deps);
+        expect(h.calls.prePass[0]?.selection).toStrictEqual({ tempDirName: 'cfg-tmp' });
+        expect('tempDirName' in (h.calls.stryker[0] as object)).toBe(false);
     });
 
     it('does NOT run the pre-pass when dynamicLLM is off', async () => {

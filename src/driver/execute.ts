@@ -127,13 +127,13 @@ export async function executeRun(
 ): Promise<RunLlmMutationResult> {
     // (1) Read the target config (fills all defaults; absent block → heuristics-on).
     //     `excludedMutations` is surfaced so the plan can expand a bare `llm`.
-    const { config, configFilePath, excludedMutations, mutate } = await deps.readTargetConfig(
+    const { config, configFilePath, excludedMutations, selection } = await deps.readTargetConfig(
         opts.projectDir,
         opts.configFile,
     );
 
     // (2) Build the pure plan.
-    const plan = buildRunPlan(opts, config, configFilePath, excludedMutations, mutate);
+    const plan = buildRunPlan(opts, config, configFilePath, excludedMutations, selection);
     for (const line of describePlan(plan)) {
         log(line);
     }
@@ -146,7 +146,7 @@ export async function executeRun(
         const built = await deps.runDynamicPrePass({
             config,
             projectDir: plan.projectDir,
-            mutate: plan.prePassMutate,
+            selection: plan.prePassSelection,
             frozen: opts.frozen,
             log,
         });

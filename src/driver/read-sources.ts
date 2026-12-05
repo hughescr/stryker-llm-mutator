@@ -3,109 +3,163 @@
  * single implementation shared by the `stryker-llm` CLI driver (`run.ts`) and the
  * `withLlmMutators(...)` config-wrapper (`with-llm-mutators.ts`). Both run the
  * dynamic-LLM pre-pass over the SAME files Stryker will mutate, so they must read
- * that file set identically; factoring it here keeps one glob implementation
- * rather than two that could drift.
+ * that file set identically; factoring it here keeps one implementation rather
+ * than two that could drift.
+ *
+ * It selects files the way Stryker's `ProjectReader` does (`@stryker-mutator/core`,
+ * `src/fs/project-reader.ts`): first CRAWL the project directory, skipping every
+ * entry the config-derived ignore rules exclude (`project-ignore.ts`: always-ignored
+ * names, temp dir, incremental file, report files, `ignorePatterns`) and never
+ * entering an excluded directory, THEN match the `mutate` globs against what the
+ * crawl found. The order matters: a file an ignore rule excludes can never be
+ * mutated, whatever `mutate` says.
  *
  * Node-only in the sense that it touches the filesystem, but it imports NEITHER
- * Stryker nor any network module — it is a thin wrapper over `node:fs/promises`
- * `glob` + `readFile`, so it is safe to import from the Node-only `stryker run`
- * process (the wrapper) and from the `stryker-llm` bin alike. Bun also implements
- * this `node:fs/promises` `glob`, so the same code runs under both runtimes.
+ * Stryker nor any network module — only `node:fs/promises` and `minimatch` (the
+ * matcher Stryker itself uses) — so it is safe to import from the Node-only
+ * `stryker run` process (the wrapper) and from the `stryker-llm` bin alike, and it
+ * runs under Bun too.
  *
  * It yields absolute fileNames + content (the shape the pure pre-pass + map
- * builder key on — see the locKey contract in `src/pipeline/llm-map.ts`).
+ * builder key on — see the locKey contract in `src/pipeline/llm-map.ts`), in
+ * ascending fileName order so the pre-pass sees the same sequence on every run.
  */
 
-import { glob, readFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { readdir, readFile } from 'node:fs/promises';
+import { posix, resolve } from 'node:path';
+
+import { Minimatch } from 'minimatch';
 
 import type { SourceFileInput } from '../pipeline/targeting';
+import {
+    compileIgnoreRules,
+    type IgnoreSettings,
+    ignoreRulePatterns,
+    isIncluded,
+} from './project-ignore';
 
 /** The default `mutate` glob when the target config sets none. */
 export const DEFAULT_MUTATE_PATTERNS: readonly string[] = ['src/**/*.ts'];
 
+/**
+ * The Stryker config values that decide which files the pre-pass reads. Every one
+ * is optional: absent (or, for `mutate`, empty) means Stryker's default.
+ */
+export interface MutateSelection extends IgnoreSettings {
+    /** Stryker `mutate` globs; absent or empty selects {@link DEFAULT_MUTATE_PATTERNS}. */
+    mutate?: readonly string[];
+}
+
+/**
+ * The selection without its `undefined` settings, so an absent setting is a
+ * missing key rather than an explicit `undefined` (callers compare selections
+ * structurally, and "absent" must look the same wherever it came from).
+ */
+export function definedSelection(selection: MutateSelection): MutateSelection {
+    return Object.fromEntries(Object.entries(selection).filter(([, value]) => value !== undefined));
+}
+
 /** Stryker's `mutate` negation marker (a leading `!`). */
 const NEGATION_PREFIX = '!';
 
+/** Stryker's mutation-range suffix: `:10-20` or `:10:4-20:8` (its `MUTATION_RANGE_REGEX`). */
+const MUTATION_RANGE = /(.*?):((\d+)(?::(\d+))?-(\d+)(?::(\d+))?)$/;
+
+/** One compiled `mutate` glob: whether it removes files, and what it matches. */
+interface MutateMatcher {
+    negated: boolean;
+    matcher: Minimatch;
+}
+
+/** Stryker's `normalizeFileName`: forward slashes only. */
+function toForwardSlashes(fileName: string): string {
+    return fileName.replaceAll('\\', '/');
+}
+
 /**
- * Directory/file NAMES Stryker's project reader never reads, at any depth and
- * case-insensitively (its `ALWAYS_IGNORE` minus `/stryker.log`), whatever the
- * `mutate` globs say. The temp dir, report files and the config's `ignorePatterns`
- * are NOT replicated here.
+ * Compile the `mutate` globs the way Stryker's `FileMatcher` does: a leading `!`
+ * negates, a range suffix is dropped (the whole file is wanted), and the glob is
+ * resolved against the project root and matched against absolute file names.
+ * Stryker matches without `dot` (so `*` never matches a dotfile) and with
+ * `nocase` off; both are minimatch's defaults.
  */
-const ALWAYS_IGNORED_NAMES: ReadonlySet<string> = new Set([
-    'node_modules',
-    '.git',
-    '.next',
-    '.nuxt',
-    '.svelte-kit',
-]);
-
-/** Stryker's `*.tsbuildinfo` always-ignore rule (a file-name suffix). */
-const TSBUILDINFO_SUFFIX = '.tsbuildinfo';
-
-/** True when any segment of the root-relative path is one Stryker always ignores. */
-function isAlwaysIgnored(relativePath: string): boolean {
-    return relativePath.split(/[\\/]/).some(segment => {
-        const name = segment.toLowerCase();
-        return ALWAYS_IGNORED_NAMES.has(name) || name.endsWith(TSBUILDINFO_SUFFIX);
+function compileMutateGlobs(root: string, patterns: readonly string[]): MutateMatcher[] {
+    return patterns.map(raw => {
+        const negated = raw.startsWith(NEGATION_PREFIX);
+        const glob = (negated ? raw.slice(NEGATION_PREFIX.length) : raw).replace(
+            MUTATION_RANGE,
+            '$1',
+        );
+        return { negated, matcher: new Minimatch(toForwardSlashes(resolve(root, glob))) };
     });
 }
 
-/** Stryker's mutation-range suffix: `:10-20` or `:10:4-20:8` (see its `MUTATION_RANGE_REGEX`). */
-const RANGE_SUFFIX = /:\d+(?::\d+)?-\d+(?::\d+)?$/;
+/** Stryker's rule: the last glob that matches a file decides it; a file no glob matches is not mutated. */
+function isMutated(globs: readonly MutateMatcher[], fileName: string): boolean {
+    const normalized = toForwardSlashes(fileName);
+    return globs.reduce(
+        (mutated, { negated, matcher }) => (matcher.match(normalized) ? !negated : mutated),
+        false,
+    );
+}
 
 /**
- * Read the source files Stryker will mutate (the `mutate` glob set), so the
- * dynamic-LLM pre-pass can target them. Resolves each match against `projectDir`
- * to the ABSOLUTE fileName the pre-pass + reporter key on.
+ * Every file under `root` that the ignore rules keep, as absolute paths, in no
+ * particular order. Like Stryker, an excluded directory is not entered, and
+ * directories are read concurrently.
+ */
+async function crawl(root: string, rules: readonly Minimatch[]): Promise<string[]> {
+    const walk = async (directory: string): Promise<string[]> => {
+        const entries = await readdir(resolve(root, directory), { withFileTypes: true });
+        const found = await Promise.all(
+            entries.flatMap(entry => {
+                const path = posix.join(directory, entry.name);
+                const isDirectory = entry.isDirectory();
+                if (!isIncluded(rules, { name: entry.name, path, isDirectory })) {
+                    return [];
+                }
+                return [isDirectory ? walk(path) : [resolve(root, path)]];
+            }),
+        );
+        return found.flat();
+    };
+    return await walk('');
+}
+
+/**
+ * Read the source files Stryker will mutate, so the dynamic-LLM pre-pass can
+ * target them: the project's files minus those the config-derived ignore rules
+ * exclude, matched against the `mutate` globs.
  *
- * Uses Node 26's `glob` from `node:fs/promises` (an async iterator). It yields
- * paths RELATIVE to its `cwd` option, so each match is resolved against
- * `projectDir`. Patterns follow Stryker's own `mutate` semantics, applied in
- * order: a plain pattern adds the files it matches; a `!`-negated pattern removes
- * the files it matches from what was selected so far (a later plain pattern can
- * add them back); and a mutation-range suffix (`src/a.ts:10-20`,
- * `src/a.ts:10:4-20:8`) is stripped, so the WHOLE file is read. Files under the
- * directories Stryker always ignores (`node_modules`, `.git`, …) are never read,
- * even when a glob names them. An absent/empty
- * `patterns` falls back to {@link DEFAULT_MUTATE_PATTERNS}.
+ * `mutate` globs follow Stryker's semantics, applied in order: a plain glob adds
+ * the files it matches; a `!`-negated glob removes them again (a later plain glob
+ * can re-add them); and a mutation-range suffix (`src/a.ts:10-20`,
+ * `src/a.ts:10:4-20:8`) is dropped, so the WHOLE file is read. An absent or empty
+ * `mutate` falls back to {@link DEFAULT_MUTATE_PATTERNS}.
  *
- * @param projectDir The project root the globs and absolute fileNames resolve against.
- * @param patterns The `mutate` globs (the resolved Stryker `mutate` value), or empty for the default.
- * @returns Absolute-path source files (`{ fileName, content }`), de-duplicated.
+ * @param projectDir The project root the crawl, the globs and the absolute fileNames resolve against.
+ * @param selection The Stryker config values that decide the file set.
+ * @returns Absolute-path source files (`{ fileName, content }`), de-duplicated, in ascending fileName order.
  */
 export async function readMutateSources(
     projectDir: string,
-    patterns: readonly string[] | undefined,
+    selection: MutateSelection,
 ): Promise<SourceFileInput[]> {
     const root = resolve(projectDir);
-    const effective =
-        patterns !== undefined && patterns.length > 0 ? patterns : DEFAULT_MUTATE_PATTERNS;
-
-    const selected = new Set<string>();
-    for (const raw of effective) {
-        const negated = raw.startsWith(NEGATION_PREFIX);
-        const pattern = raw.slice(negated ? NEGATION_PREFIX.length : 0).replace(RANGE_SUFFIX, '');
-        // oxlint-disable-next-line no-await-in-loop -- patterns apply in order (a negation removes what earlier ones added), so the scans are sequential; the volume is small.
-        for await (const match of glob(pattern, { cwd: root })) {
-            if (isAlwaysIgnored(match)) {
-                continue;
-            }
-            // Node yields cwd-relative paths; resolve to the absolute fileName.
-            const absolute = resolve(root, match);
-            if (negated) {
-                selected.delete(absolute);
-            } else {
-                selected.add(absolute);
-            }
-        }
-    }
+    const { mutate } = selection;
+    const globs = compileMutateGlobs(
+        root,
+        mutate !== undefined && mutate.length > 0 ? mutate : DEFAULT_MUTATE_PATTERNS,
+    );
+    const files = await crawl(root, compileIgnoreRules(ignoreRulePatterns(selection)));
     // Read only the survivors, concurrently.
     return await Promise.all(
-        [...selected].map(async fileName => ({
-            fileName,
-            content: await readFile(fileName, 'utf8'),
-        })),
+        files
+            .filter(fileName => isMutated(globs, fileName))
+            .toSorted()
+            .map(async fileName => ({
+                fileName,
+                content: await readFile(fileName, 'utf8'),
+            })),
     );
 }

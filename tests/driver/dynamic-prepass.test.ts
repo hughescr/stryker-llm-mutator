@@ -20,6 +20,7 @@ import {
     runDynamicPrePass,
 } from '../../src/driver/dynamic-prepass';
 import { MissingCredentialsError } from '../../src/driver/gate';
+import type { MutateSelection } from '../../src/driver/read-sources';
 import { MockProvider } from '../../src/llm/index';
 import { LLM_MUTATOR_NAMES } from '../../src/mutators/llm-mutator';
 import type { SourceFileInput } from '../../src/pipeline/targeting';
@@ -63,14 +64,14 @@ const CANDIDATE = {
 function recordingSeams(files: SourceFileInput[] = FILES, costUsd = 0.02) {
     const inner = new MockProvider({ responder: () => ({ candidates: [CANDIDATE] }), costUsd });
     const created: LlmMutatorConfig[] = [];
-    const reads: [string, readonly string[] | undefined][] = [];
+    const reads: [string, MutateSelection][] = [];
     const seams: DynamicPrePassSeams = {
         createProvider: cfg => {
             created.push(cfg);
             return inner;
         },
-        readSources: (projectDir, patterns) => {
-            reads.push([projectDir, patterns]);
+        readSources: (projectDir, selection) => {
+            reads.push([projectDir, selection]);
             return Promise.resolve(files);
         },
     };
@@ -123,14 +124,14 @@ describe('runDynamicPrePass', () => {
     const run = (
         cfg: LlmMutatorConfig,
         seams: DynamicPrePassSeams,
-        extra: { frozen?: boolean; mutate?: readonly string[]; env?: Record<string, string> } = {},
+        extra: { frozen?: boolean; selection?: MutateSelection; env?: Record<string, string> } = {},
     ) => {
         const lines: string[] = [];
         const result = runDynamicPrePass(
             {
                 config: cfg,
                 projectDir,
-                mutate: extra.mutate,
+                selection: extra.selection ?? {},
                 frozen: extra.frozen,
                 log: line => lines.push(line),
                 env: extra.env ?? {},
@@ -262,18 +263,25 @@ describe('runDynamicPrePass', () => {
     });
 
     describe('forwarding', () => {
-        it('reads sources from the project dir with the given mutate globs', async () => {
+        it('reads sources from the project dir with the given selection, unchanged', async () => {
             const { seams, reads } = recordingSeams([]);
-            await run(config({ dynamicLLM: { enabled: true } }), seams, {
+            const selection: MutateSelection = {
                 mutate: ['src/a.ts', 'src/b.ts'],
-            }).result;
-            expect(reads).toStrictEqual([[projectDir, ['src/a.ts', 'src/b.ts']]]);
+                ignorePatterns: ['**', '!src/**'],
+                tempDirName: 'tmp',
+                incrementalFile: 'inc.json',
+                htmlReporterFileName: 'r.html',
+                jsonReporterFileName: 'r.json',
+            };
+            await run(config({ dynamicLLM: { enabled: true } }), seams, { selection }).result;
+            expect(reads).toStrictEqual([[projectDir, selection]]);
+            expect(reads[0]?.[1]).toBe(selection);
         });
 
-        it('passes undefined globs through unchanged', async () => {
+        it('passes an empty selection through unchanged', async () => {
             const { seams, reads } = recordingSeams([]);
             await run(config({ dynamicLLM: { enabled: true } }), seams).result;
-            expect(reads).toStrictEqual([[projectDir, undefined]]);
+            expect(reads).toStrictEqual([[projectDir, {}]]);
         });
 
         it('constructs the provider from the config it was given', async () => {

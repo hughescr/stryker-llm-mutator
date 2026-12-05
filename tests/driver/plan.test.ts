@@ -10,7 +10,8 @@ import { describe, expect, it } from 'bun:test';
 
 import { llmMutatorConfigSchema, type LlmMutatorConfig } from '../../src/config';
 import type { RunOptions } from '../../src/driver/cli-args';
-import { buildRunPlan, resolvePrePassMutate } from '../../src/driver/plan';
+import { buildRunPlan, resolvePrePassMutate, resolvePrePassSelection } from '../../src/driver/plan';
+import type { MutateSelection } from '../../src/driver/read-sources';
 import { heuristicMutators } from '../../src/mutators/index';
 import { LLM_CATEGORIES } from '../../src/pipeline/classify';
 
@@ -215,35 +216,105 @@ describe('resolvePrePassMutate — the files the pre-pass reads are the files St
     });
 });
 
-describe('buildRunPlan — prePassMutate', () => {
+describe('resolvePrePassSelection — flags over the config, absent stays absent', () => {
+    const ALL: MutateSelection = {
+        mutate: ['lib/**/*.ts'],
+        ignorePatterns: ['**', '!lib/**'],
+        tempDirName: 'cfg-tmp',
+        incrementalFile: 'cfg/inc.json',
+        htmlReporterFileName: 'cfg/r.html',
+        jsonReporterFileName: 'cfg/r.json',
+    };
+
+    it('with no flags it is exactly the config settings', () => {
+        expect(resolvePrePassSelection({ mutate: [] }, ALL)).toStrictEqual(ALL);
+    });
+
+    it('the --mutate flag replaces the config mutate and leaves the other settings', () => {
+        expect(resolvePrePassSelection({ mutate: ['src/a.ts'] }, ALL)).toStrictEqual({
+            ...ALL,
+            mutate: ['src/a.ts'],
+        });
+    });
+
+    it('the --temp-dir flag replaces the config tempDirName and leaves the other settings', () => {
+        expect(resolvePrePassSelection({ mutate: [], tempDirName: 'flag-tmp' }, ALL)).toStrictEqual(
+            { ...ALL, tempDirName: 'flag-tmp' },
+        );
+    });
+
+    it('the --temp-dir flag counts even when the config sets no tempDirName', () => {
+        expect(resolvePrePassSelection({ mutate: [], tempDirName: 'flag-tmp' }, {})).toStrictEqual({
+            tempDirName: 'flag-tmp',
+        });
+    });
+
+    it('an empty --temp-dir flag still overrides (it is a value, not absence)', () => {
+        expect(resolvePrePassSelection({ mutate: [], tempDirName: '' }, ALL).tempDirName).toBe('');
+    });
+
+    it('with neither flags nor config settings the selection is empty, with no keys', () => {
+        expect(resolvePrePassSelection({ mutate: [] }, {})).toStrictEqual({});
+    });
+
+    it('an empty config mutate is dropped (the reader default)', () => {
+        expect(resolvePrePassSelection({ mutate: [] }, { mutate: [] })).toStrictEqual({});
+    });
+
+    it('does not modify the config settings it was given', () => {
+        const target: MutateSelection = { mutate: ['a'], tempDirName: 't' };
+        resolvePrePassSelection({ mutate: ['b'], tempDirName: 'u' }, target);
+        expect(target).toStrictEqual({ mutate: ['a'], tempDirName: 't' });
+    });
+});
+
+describe('buildRunPlan — prePassSelection', () => {
     it('is the --mutate flag when given, and strykerOptions.mutate is the flag too', () => {
         const plan = buildRunPlan(
             options({ mutate: ['src/a.ts'] }),
             config(),
             undefined,
             undefined,
-            ['lib/**/*.ts'],
+            { mutate: ['lib/**/*.ts'] },
         );
-        expect(plan.prePassMutate).toStrictEqual(['src/a.ts']);
+        expect(plan.prePassSelection).toStrictEqual({ mutate: ['src/a.ts'] });
         expect(plan.strykerOptions.mutate).toStrictEqual(['src/a.ts']);
     });
 
-    it("is the config's own mutate when there is no flag, while strykerOptions omits the key", () => {
-        const plan = buildRunPlan(options(), config(), undefined, undefined, ['lib/**/*.ts']);
-        expect(plan.prePassMutate).toStrictEqual(['lib/**/*.ts']);
-        expect('mutate' in plan.strykerOptions).toBe(false);
-    });
-
-    it('is undefined with neither a flag nor a config mutate', () => {
-        const plan = buildRunPlan(options(), config(), undefined);
-        expect(plan.prePassMutate).toBeUndefined();
+    it("is the config's own settings when there are no flags, while strykerOptions omits the keys", () => {
+        const selection: MutateSelection = {
+            mutate: ['lib/**/*.ts'],
+            ignorePatterns: ['**'],
+            tempDirName: 'cfg-tmp',
+        };
+        const plan = buildRunPlan(options(), config(), undefined, undefined, selection);
+        expect(plan.prePassSelection).toStrictEqual(selection);
         expect(plan.strykerOptions).toStrictEqual({});
     });
 
-    it('is undefined for an empty config mutate', () => {
-        expect(buildRunPlan(options(), config(), undefined, undefined, []).prePassMutate).toBe(
+    it('--temp-dir overrides the config tempDirName in the pre-pass and is forwarded to Stryker', () => {
+        const plan = buildRunPlan(
+            options({ tempDirName: '.tmp' }),
+            config(),
             undefined,
+            undefined,
+            { tempDirName: 'cfg-tmp', ignorePatterns: ['x'] },
         );
+        expect(plan.prePassSelection).toStrictEqual({ tempDirName: '.tmp', ignorePatterns: ['x'] });
+        expect(plan.strykerOptions.tempDirName).toBe('.tmp');
+    });
+
+    it('is empty with neither a flag nor config settings', () => {
+        const plan = buildRunPlan(options(), config(), undefined);
+        expect(plan.prePassSelection).toStrictEqual({});
+        expect(plan.strykerOptions).toStrictEqual({});
+    });
+
+    it('drops an empty config mutate', () => {
+        expect(
+            buildRunPlan(options(), config(), undefined, undefined, { mutate: [] })
+                .prePassSelection,
+        ).toStrictEqual({});
     });
 });
 
