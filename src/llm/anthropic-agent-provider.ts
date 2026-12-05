@@ -619,12 +619,19 @@ export class AnthropicAgentProvider implements LLMProvider {
 /**
  * Adapt an {@link AbortSignal} to an `AbortController` for the SDK, which takes
  * a controller rather than a bare signal. Aborting the caller's signal later
- * aborts the returned controller with the same reason. Only called for a signal
- * that {@link AnthropicAgentProvider.generate} has already verified is not yet
- * aborted, so no already-aborted case needs mirroring. Pure; no network.
+ * aborts the returned controller with the same reason. A signal that is
+ * ALREADY aborted yields an already-aborted controller carrying that reason:
+ * {@link AnthropicAgentProvider.generate} rejects an aborted signal at entry, but
+ * a live signal can still fire between that guard and this call (option
+ * building reads caller-supplied values), and its `abort` event would then
+ * never reach a listener added afterwards. Pure; no network.
  */
 function toAbortController(signal: AbortSignal): AbortController {
     const controller = new AbortController();
-    signal.addEventListener('abort', () => controller.abort(signal.reason), { once: true });
+    if (signal.aborted) {
+        controller.abort(signal.reason);
+    } else {
+        signal.addEventListener('abort', () => controller.abort(signal.reason), { once: true });
+    }
     return controller;
 }

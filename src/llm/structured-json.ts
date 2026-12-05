@@ -109,7 +109,13 @@ export function extractJsonObject(text: string): unknown {
     let depth = 0;
     let inString = false;
     let escaped = false;
-    for (const [i, ch] of body.split('').entries()) {
+    // Walk the text by code point (no per-character array) and stop at the
+    // matching `}`, so the rest of a long reply is never read. `end` counts UTF-16
+    // code units, the unit `slice` takes; every character the scan acts on is
+    // ASCII, so a surrogate pair is only ever skipped as one opaque character.
+    let end = 0;
+    for (const ch of body) {
+        end += ch.length;
         if (escaped) {
             escaped = false;
             continue;
@@ -132,7 +138,7 @@ export function extractJsonObject(text: string): unknown {
         } else if (ch === '}') {
             depth -= 1;
             if (depth === 0) {
-                return parseObjectSlice(body.slice(0, i + 1));
+                return parseObjectSlice(body.slice(0, end));
             }
         }
     }

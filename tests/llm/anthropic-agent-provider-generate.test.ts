@@ -387,6 +387,36 @@ describe('generate: abort pre-check', () => {
         expect(fake.calls).toHaveLength(0);
     });
 
+    it.each([
+        ['json_schema', 'json_schema' as const],
+        ['prompt', 'prompt' as const],
+    ])(
+        'hands the SDK an already-aborted controller when the signal fires after the entry guard (%s mode)',
+        async (_name, outputMode) => {
+            const fake = scripted([success()]);
+            const caller = new AbortController();
+            const reason = new Error('fired mid-build');
+            let reads = 0;
+            const request = {
+                prompt: 'p',
+                schema,
+                signal: caller.signal,
+                // Read while the options are being built: after the entry guard
+                // passed, before the signal is adapted to a controller.
+                get model(): string | undefined {
+                    reads += 1;
+                    caller.abort(reason);
+                    return undefined;
+                },
+            };
+            await build(fake, { outputMode }).generate(request);
+            expect(reads).toBeGreaterThan(0);
+            const forwarded = fake.calls[0]?.options.abortController;
+            expect(forwarded?.signal.aborted).toBe(true);
+            expect(forwarded?.signal.reason).toBe(reason);
+        },
+    );
+
     it('runs normally with a signal that has not fired', async () => {
         const fake = scripted([success()]);
         const result = await build(fake).generate({

@@ -61,11 +61,20 @@ export interface WorkerResponse {
     error?: string;
 }
 
+/** Name a parsed JSON value's kind for an error message (`null`, `an array`, `a boolean`, …). */
+function describeJsonValue(value: unknown): string {
+    if (value === null) {
+        return 'null';
+    }
+    return Array.isArray(value) ? 'an array' : `a ${typeof value}`;
+}
+
 /**
  * Turn a finished worker process (its captured `stdout`/`stderr` and exit
  * `code`) into its parsed JSON response.
  *
- * @throws If stdout is not valid JSON, the response carries an `error`, or the
+ * @throws If stdout is not valid JSON, the JSON is not an object (`null`, a
+ *   boolean, number, string or array), the response carries an `error`, or the
  *   worker exited non-zero.
  */
 export function interpretWorkerOutput(
@@ -73,14 +82,20 @@ export function interpretWorkerOutput(
     stderr: string,
     code: number | null,
 ): WorkerResponse {
-    let parsed: WorkerResponse;
+    let value: unknown;
     try {
-        parsed = JSON.parse(stdout) as WorkerResponse;
+        value = JSON.parse(stdout);
     } catch {
         throw new Error(
             `Instrumentation worker emitted invalid JSON (exit ${String(code)}): ${stdout || stderr}`,
         );
     }
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+        throw new Error(
+            `Instrumentation worker emitted ${describeJsonValue(value)} instead of a JSON object (exit ${String(code)}): ${stdout}`,
+        );
+    }
+    const parsed = value as WorkerResponse;
     if (parsed.error) {
         throw new Error(`Instrumentation worker failed: ${parsed.error}`);
     }

@@ -90,6 +90,27 @@ describe('interpretWorkerOutput', () => {
         );
     });
 
+    it.each<[string, string, number | null, string]>([
+        ['null', 'null', 0, 'null'],
+        ['false', 'false', 0, 'a boolean'],
+        ['true', 'true', 0, 'a boolean'],
+        ['zero', '0', 0, 'a number'],
+        ['a string', '"s"', 0, 'a string'],
+        ['an empty array', '[]', 0, 'an array'],
+        ['an array holding an object', '[{"files":[]}]', 0, 'an array'],
+        ['a non-object with a failing exit', '7', 3, 'a number'],
+    ])('rejects JSON %s that is not an object', (_name, stdout, code, kind) => {
+        expect(() => interpretWorkerOutput(stdout, 'ignored', code)).toThrow(
+            new Error(
+                `Instrumentation worker emitted ${kind} instead of a JSON object (exit ${String(code)}): ${stdout}`,
+            ),
+        );
+    });
+
+    it('accepts an empty object', () => {
+        expect(interpretWorkerOutput('{}', '', 0)).toEqual({});
+    });
+
     it('reports the worker-declared error, ahead of the exit code', () => {
         expect(() => interpretWorkerOutput('{"error":"bad span"}', 'ignored', 1)).toThrow(
             new Error('Instrumentation worker failed: bad span'),

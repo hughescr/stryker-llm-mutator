@@ -155,8 +155,28 @@ describe('extractJsonObject scanning', () => {
         ['a closing fence glued to the object', '{"a":1}```', { a: 1 }],
         ['an opening fence glued to the object', '```{"a":1}\n```', { a: 1 }],
         ['a fence marker inside a string value', '{"s":"x```y"}', { s: 'x```y' }],
+        ['an object that is the entire text', '{"a":1}', { a: 1 }],
+        ['an astral character before the closing brace', '{"s":"😀"}', { s: '😀' }],
+        [
+            'several astral characters and a trailing tail',
+            '{"s":"😀😀","t":"}"}😀}',
+            { s: '😀😀', t: '}' },
+        ],
+        ['a lone surrogate in a string', '{"s":"\ud83d","t":1}', { s: '\ud83d', t: 1 }],
+        ['an astral character in prose before the object', '😀 {"a":1} 😀', { a: 1 }],
     ])('extracts %s', (_name, text, expected) => {
         expect(extractJsonObject(text)).toEqual(expected);
+    });
+
+    it.each([
+        ['an object cut off right after its last member', '{"a":1'],
+        ['an unclosed object holding astral characters', '{"s":"😀😀"'],
+        ['a closing brace that only appears inside a string', '{"s":"}😀'],
+    ])('reports %s as unbalanced', (_name, text) => {
+        const error = thrownAgentError(() => extractJsonObject(text));
+        expect(error.message).toBe(
+            'AnthropicAgentProvider: prompt-mode output had no balanced top-level JSON object.',
+        );
     });
 
     it('ignores a stray backslash outside any string rather than escaping the next char', () => {

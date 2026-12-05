@@ -155,12 +155,16 @@ function asNumber(value: unknown): number | undefined {
 /**
  * Normalize a configured base URL to the concrete Chat Completions endpoint.
  * PURE and OFFLINE so every normalization case is unit-testable:
- * - trailing slashes are stripped;
- * - a base with NO path (`http://h:1234` or `http://h:1234/`) gets the default
- *   version + endpoint appended → `…/v1/chat/completions`;
- * - a base that ALREADY ends with `/chat/completions` is returned unchanged
- *   (idempotent), so re-normalizing a resolved URL is a no-op;
- * - otherwise `/chat/completions` is appended to the base AS-IS (the base is
+ * It operates on the PATH of the parsed URL only, so a query string and a
+ * fragment are carried through exactly and never receive the endpoint (the
+ * WHATWG parser also drops surrounding whitespace). An unparseable base throws
+ * the parser's `TypeError` (the config schema already requires a valid URL).
+ * - trailing slashes on the path are stripped;
+ * - a base with NO path (`http://h:1234`, `http://h:1234/`, `http://h:1234//`)
+ *   gets the default version + endpoint → `…/v1/chat/completions`;
+ * - a path that ALREADY ends with `/chat/completions` is kept (idempotent), so
+ *   re-normalizing a resolved URL is a no-op;
+ * - otherwise `/chat/completions` is appended to the path AS-IS (the base is
  *   assumed to already carry its own version segment, e.g. `…/v1`).
  *
  * Invariants that MUST hold (and are pinned by tests):
@@ -168,21 +172,22 @@ function asNumber(value: unknown): number | undefined {
  *   `http://h:1234/v1`               → `http://h:1234/v1/chat/completions`
  *   `https://api.openai.com/v1`      → `https://api.openai.com/v1/chat/completions`
  *   `http://h/v1/chat/completions`   → unchanged
+ *   `http://h/v1?tenant=a#f`         → `http://h/v1/chat/completions?tenant=a#f`
  */
 export function resolveChatCompletionsUrl(baseUrl: string): string {
-    const trimmed = baseUrl.replace(/\/+$/, '');
-    // `trimmed` has no trailing slash, so the only pathname that ends in one is the bare host's "/".
-    const { pathname } = new URL(trimmed);
-    if (pathname === '/') {
+    const url = new URL(baseUrl);
+    const path = url.pathname.replace(/\/+$/, '');
+    if (path === '') {
         // Bare host with no path → add both the default version segment and endpoint.
-        return `${trimmed}/v1/chat/completions`;
+        url.pathname = '/v1/chat/completions';
+    } else if (path.endsWith('/chat/completions')) {
+        // Already a full endpoint → idempotent (only trailing slashes dropped).
+        url.pathname = path;
+    } else {
+        // Versioned base (e.g. `…/v1`) → just append the endpoint.
+        url.pathname = `${path}/chat/completions`;
     }
-    if (pathname.endsWith('/chat/completions')) {
-        // Already a full endpoint → idempotent.
-        return trimmed;
-    }
-    // Versioned base (e.g. `…/v1`) → just append the endpoint.
-    return `${trimmed}/chat/completions`;
+    return url.href;
 }
 
 /**

@@ -106,6 +106,67 @@ describe('resolveChatCompletionsUrl edge cases', () => {
     });
 });
 
+describe('resolveChatCompletionsUrl keeps query, fragment and whitespace out of the path', () => {
+    const FULL = '/v1/chat/completions';
+    // [input path (after the origin), resolved path]
+    const PATHS: [string, string][] = [
+        ['', FULL],
+        ['/', FULL],
+        ['//', FULL],
+        ['/v1', FULL],
+        ['/v1/', FULL],
+        ['/v1//', FULL],
+        [FULL, FULL],
+        [`${FULL}/`, FULL],
+        [`${FULL}//`, FULL],
+        ['/proxy/openai/v1', '/proxy/openai/v1/chat/completions'],
+        ['/proxy/openai/v1/', '/proxy/openai/v1/chat/completions'],
+    ];
+    const TAILS = ['', '?q=1', '#f', '?q=1#f'];
+    const WRAPS: [string, string][] = [
+        ['', ''],
+        [' ', ' '],
+        ['  ', ' \t\n'],
+    ];
+    const ORIGINS = ['https://h', 'http://h:1234'];
+
+    const CASES = ORIGINS.flatMap(origin =>
+        PATHS.flatMap(([path, resolved]) =>
+            TAILS.flatMap(tail =>
+                WRAPS.map(([before, after]): [string, string] => [
+                    `${before}${origin}${path}${tail}${after}`,
+                    `${origin}${resolved}${tail}`,
+                ]),
+            ),
+        ),
+    );
+
+    it.each(CASES)('resolves %j to %s', (input, expected) => {
+        expect(resolveChatCompletionsUrl(input)).toBe(expected);
+    });
+
+    it.each([
+        ['https://h/v1/chat/completions/?q=1', 'https://h/v1/chat/completions?q=1'],
+        ['https://h//?q=1', 'https://h/v1/chat/completions?q=1'],
+        ['https://h/v1?tenant=a', 'https://h/v1/chat/completions?tenant=a'],
+        ['https://h/v1/chat/completions/ ', 'https://h/v1/chat/completions'],
+        ['https://h/chat/completions/v1', 'https://h/chat/completions/v1/chat/completions'],
+        ['https://h/api/chat/completionsX', 'https://h/api/chat/completionsX/chat/completions'],
+        ['https://h/a%3Fb?x=1', 'https://h/a%3Fb/chat/completions?x=1'],
+    ])('reviewer case %s', (input, expected) => {
+        expect(resolveChatCompletionsUrl(input)).toBe(expected);
+    });
+
+    it('is idempotent on its own output', () => {
+        const once = resolveChatCompletionsUrl('https://h/proxy/v1/?q=1#f');
+        expect(resolveChatCompletionsUrl(once)).toBe(once);
+    });
+
+    it('still rejects an unparseable base URL', () => {
+        expect(() => resolveChatCompletionsUrl('not a url')).toThrow(TypeError);
+    });
+});
+
 describe('extractMessageContent shape tolerance', () => {
     const BAD = 'OpenAiCompatibleProvider: response had no string choices[0].message.content.';
 
