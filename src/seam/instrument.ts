@@ -55,20 +55,56 @@ export interface InstrumentResult {
 type WorkerMutant = Pick<Mutant, 'id' | 'fileName' | 'mutatorName' | 'replacement' | 'location'>;
 
 /** Shape of the worker's JSON response. */
-interface WorkerResponse {
+export interface WorkerResponse {
     files?: SourceFile[];
     mutants?: WorkerMutant[];
     error?: string;
 }
 
 /**
+ * Turn a finished worker process (its captured `stdout`/`stderr` and exit
+ * `code`) into its parsed JSON response.
+ *
+ * @throws If stdout is not valid JSON, the response carries an `error`, or the
+ *   worker exited non-zero.
+ */
+export function interpretWorkerOutput(
+    stdout: string,
+    stderr: string,
+    code: number | null,
+): WorkerResponse {
+    let parsed: WorkerResponse;
+    try {
+        parsed = JSON.parse(stdout) as WorkerResponse;
+    } catch {
+        throw new Error(
+            `Instrumentation worker emitted invalid JSON (exit ${String(code)}): ${stdout || stderr}`,
+        );
+    }
+    if (parsed.error) {
+        throw new Error(`Instrumentation worker failed: ${parsed.error}`);
+    }
+    if (code !== 0) {
+        throw new Error(`Instrumentation worker exited with code ${String(code)}: ${stderr}`);
+    }
+    return parsed;
+}
+
+/**
  * Run the Node instrumentation worker with the given JSON request and resolve
  * its parsed JSON response. Rejects if Node cannot be spawned, the worker exits
  * non-zero / emits an `error`, or its stdout is not valid JSON.
+ *
+ * @param requestJson The JSON request written to the worker's stdin.
+ * @param spawnFn The process spawner; injectable so tests can drive the child's
+ *   events without starting a real Node process.
  */
-function runWorker(requestJson: string): Promise<WorkerResponse> {
+export function runWorker(
+    requestJson: string,
+    spawnFn: typeof spawn = spawn,
+): Promise<WorkerResponse> {
     return new Promise((resolve, reject) => {
-        const child = spawn('node', [WORKER_PATH], { stdio: ['pipe', 'pipe', 'pipe'] });
+        const child = spawnFn('node', [WORKER_PATH], { stdio: ['pipe', 'pipe', 'pipe'] });
         let stdout = '';
         let stderr = '';
         child.stdout.setEncoding('utf8');
@@ -83,31 +119,62 @@ function runWorker(requestJson: string): Promise<WorkerResponse> {
             reject(new Error(`Failed to spawn instrumentation worker: ${error.message}`));
         });
         child.on('close', code => {
-            let parsed: WorkerResponse | undefined;
             try {
-                parsed = JSON.parse(stdout) as WorkerResponse;
-            } catch {
-                reject(
-                    new Error(
-                        `Instrumentation worker emitted invalid JSON (exit ${String(code)}): ${stdout || stderr}`,
-                    ),
-                );
-                return;
+                resolve(interpretWorkerOutput(stdout, stderr, code));
+            } catch (error) {
+                reject(error);
             }
-            if (parsed.error) {
-                reject(new Error(`Instrumentation worker failed: ${parsed.error}`));
-                return;
-            }
-            if (code !== 0) {
-                reject(
-                    new Error(`Instrumentation worker exited with code ${String(code)}: ${stderr}`),
-                );
-                return;
-            }
-            resolve(parsed);
         });
         child.stdin.end(requestJson, 'utf8');
     });
+}
+
+/** The JSON request the worker reads on stdin: the files and the id-stamped replacements. */
+export function buildWorkerRequest(
+    files: readonly SourceFile[],
+    seamMutants: readonly SeamMutant[],
+): string {
+    return JSON.stringify({
+        files: files.map(file => ({ name: file.name, content: file.content })),
+        replacements: seamMutants.map(mutant => ({
+            id: mutant.id,
+            fileName: mutant.fileName,
+            range: mutant.range,
+            replacement: mutant.replacement,
+            mutatorName: mutant.mutatorName,
+        })),
+    });
+}
+
+/**
+ * Join the worker's response back onto the mutants we requested: each collected
+ * record takes our full {@link SeamMutant} metadata (`original`/`rationale`),
+ * keyed by the deterministic id the worker stamped, with the worker's own
+ * `mutatorName`, printed `replacement` and `location`.
+ *
+ * @throws If the worker collected a mutant whose id was never requested.
+ */
+export function assembleInstrumentResult(
+    seamMutants: readonly SeamMutant[],
+    response: WorkerResponse,
+): InstrumentResult {
+    const byId = new Map(seamMutants.map(mutant => [mutant.id, mutant]));
+    const mutants: SeamMutant[] = (response.mutants ?? []).map(record => {
+        const seam = byId.get(record.id);
+        if (!seam) {
+            // The worker collected a mutant whose id we did not request. This
+            // should be impossible given the id-override collector, but surface
+            // it loudly rather than emit an inconsistent manifest.
+            throw new Error(`Instrumentation produced unknown mutant id ${record.id}`);
+        }
+        return {
+            ...seam,
+            mutatorName: record.mutatorName,
+            replacement: record.replacement,
+            range: record.location,
+        };
+    });
+    return { files: response.files ?? [], mutants };
 }
 
 /**
@@ -137,41 +204,6 @@ export async function instrument(
         id: computeMutantId(replacement),
     }));
 
-    const request = JSON.stringify({
-        files: files.map(file => ({ name: file.name, content: file.content })),
-        replacements: seamMutants.map(mutant => ({
-            id: mutant.id,
-            fileName: mutant.fileName,
-            range: mutant.range,
-            replacement: mutant.replacement,
-            mutatorName: mutant.mutatorName,
-        })),
-    });
-
-    const response = await runWorker(request);
-    const collected = response.mutants ?? [];
-
-    // Re-attach our full SeamMutant metadata (original/rationale) onto the
-    // collected records, keyed by the deterministic id the worker stamped.
-    const byId = new Map(seamMutants.map(mutant => [mutant.id, mutant]));
-    const mutants: SeamMutant[] = collected.map(record => {
-        const seam = byId.get(record.id);
-        if (!seam) {
-            // The worker collected a mutant whose id we did not request. This
-            // should be impossible given the id-override collector, but surface
-            // it loudly rather than emit an inconsistent manifest.
-            throw new Error(`Instrumentation produced unknown mutant id ${record.id}`);
-        }
-        return {
-            ...seam,
-            mutatorName: record.mutatorName,
-            replacement: record.replacement,
-            range: record.location,
-        };
-    });
-
-    return {
-        files: response.files ?? [],
-        mutants,
-    };
+    const response = await runWorker(buildWorkerRequest(files, seamMutants));
+    return assembleInstrumentResult(seamMutants, response);
 }

@@ -5,6 +5,7 @@ import {
     isCallExpression,
     isIdentifier,
     isMemberExpression,
+    type MemberExpression,
     type Node,
 } from '@babel/types';
 import { arrayMethodSwapMutator } from '../../src/mutators/array-method-swap';
@@ -75,5 +76,62 @@ describe('arrayMethodSwapMutator', () => {
         b.unshift(1, 2);
         expect(a).toEqual([0, 1, 2]);
         expect(b).toEqual([1, 2, 0]);
+    });
+});
+
+/** The first call expression's path, so a test can inspect the ORIGINAL node too. */
+function firstCall(code: string): { path: NodePath; original: CallExpression } {
+    const ast = parse(code, {
+        configFile: false,
+        babelrc: false,
+        parserOpts: { plugins: ['typescript'] },
+    });
+    let found: NodePath | undefined;
+    traverse(ast, {
+        enter(p) {
+            if (!found && p.isCallExpression()) {
+                found = p;
+                p.stop();
+            }
+        },
+    });
+    if (!found) {
+        throw new Error('no call expression');
+    }
+    return { path: found, original: found.node as CallExpression };
+}
+
+describe('arrayMethodSwapMutator — receivers, inherited names and node ownership', () => {
+    it.each(['[1].push(x)', '[a, b].unshift(x)', '[,].push(x)', '[...xs].push(x)'])(
+        'retains the non-empty array literal receiver in %s',
+        code => {
+            expect(mutate(code)).toHaveLength(1);
+        },
+    );
+
+    it.each(['xs.constructor(x)', 'xs.toString(x)', 'xs.hasOwnProperty(x)', 'xs.__proto__(x)'])(
+        'skips the inherited object member in %s',
+        code => {
+            expect(mutate(code)).toHaveLength(0);
+        },
+    );
+
+    it('yields a fully fresh tree and leaves the original call untouched', () => {
+        const { path, original } = firstCall('a.b.push(x, f(y))');
+        const [replacement] = [...arrayMethodSwapMutator.mutate(path)] as CallExpression[];
+        expect(replacement).toBeDefined();
+        // The original still reads `push`.
+        expect(method(original)).toBe('push');
+        // Nothing is shared between the original and the replacement.
+        expect(replacement).not.toBe(original);
+        expect(replacement!.callee).not.toBe(original.callee);
+        const callee = replacement!.callee as MemberExpression;
+        const originalCallee = original.callee as MemberExpression;
+        expect(callee.object).not.toBe(originalCallee.object);
+        expect(replacement!.arguments[0]).not.toBe(original.arguments[0]);
+        expect(replacement!.arguments[1]).not.toBe(original.arguments[1]);
+        expect((replacement!.arguments[1] as CallExpression).arguments[0]).not.toBe(
+            (original.arguments[1] as CallExpression).arguments[0],
+        );
     });
 });

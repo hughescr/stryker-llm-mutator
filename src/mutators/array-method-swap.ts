@@ -8,7 +8,11 @@ import {
 
 import type { NodeMutator } from './types';
 
-const SWAP_TABLE: Readonly<Record<string, string>> = { push: 'unshift', unshift: 'push' };
+/** A `Map` so inherited keys such as `constructor` are never mistaken for methods. */
+const SWAP_TABLE: ReadonlyMap<string, string> = new Map([
+    ['push', 'unshift'],
+    ['unshift', 'push'],
+]);
 
 /** Swap insertion end while preserving every argument and its order. */
 export const arrayMethodSwapMutator: NodeMutator = {
@@ -25,19 +29,18 @@ export const arrayMethodSwapMutator: NodeMutator = {
             !isMemberExpression(callee) ||
             callee.computed ||
             !isIdentifier(callee.property) ||
-            !Object.hasOwn(SWAP_TABLE, callee.property.name) ||
             (isArrayExpression(callee.object) && callee.object.elements.length === 0)
         ) {
+            return;
+        }
+        const swapName = SWAP_TABLE.get(callee.property.name);
+        if (swapName === undefined) {
             return;
         }
 
         const replacement = cloneNode(node, true);
         const replacementCallee = replacement.callee;
         if (!isMemberExpression(replacementCallee)) {
-            return;
-        }
-        const swapName = SWAP_TABLE[callee.property.name];
-        if (swapName === undefined) {
             return;
         }
         replacementCallee.property = identifier(swapName);

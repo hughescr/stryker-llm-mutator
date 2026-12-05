@@ -60,4 +60,10 @@ describe('parseReplacementFragment', () => {
     it('returns undefined (not throw) for syntactically invalid text', () => {
         expect(parseReplacementFragment('a +')).toBeUndefined();
     });
+
+    it('returns undefined for a fragment whose only error is one the parser can recover from', () => {
+        // A duplicate `let` is a recoverable parse error; the replacement must be
+        // rejected, not accepted as a patched-up tree.
+        expect(parseReplacementFragment('() => { let a; let a; }')).toBeUndefined();
+    });
 });

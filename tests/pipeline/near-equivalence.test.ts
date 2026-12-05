@@ -125,3 +125,66 @@ describe('filterNearEquivalent', () => {
         expect(lines).toHaveLength(0);
     });
 });
+
+describe('isNearEquivalent — comments, identifiers and parse levels', () => {
+    it.each([
+        ['a leading comment', '/* c */ a + b', 'a + b'],
+        ['a trailing comment', 'a + b /* c */', 'a + b'],
+        ['a comment inside an empty argument list', 'f(/* c */)', 'f()'],
+        ['a line comment', '// c\na + b', 'a + b'],
+        ['an escaped identifier spelling', '\\u0061 + b', 'a + b'],
+    ])('ignores %s', (_name, original, replacement) => {
+        expect(isNearEquivalent(original, replacement)).toBe(true);
+    });
+
+    it('ignores a null field such as a bare `return`', () => {
+        expect(isNearEquivalent('return;', 'return ;')).toBe(true);
+    });
+
+    it('KEEPS an angle-bracket cast, which never parses under the JSX plugin', () => {
+        expect(isNearEquivalent('x', '<number>x')).toBe(false);
+    });
+});
+
+describe('isNearEquivalent — program level (module-only syntax)', () => {
+    it('drops a whitespace-only difference in a module statement', () => {
+        expect(isNearEquivalent('export const a=1;', 'export const a = 1;')).toBe(true);
+    });
+
+    it('drops a no-op TS difference in a type-bearing module statement', () => {
+        expect(
+            isNearEquivalent('export type A = {a:number};', 'export type A = { a: number };'),
+        ).toBe(true);
+    });
+
+    it('KEEPS a real change in a module statement', () => {
+        expect(isNearEquivalent('export const a = 1;', 'export const a = 2;')).toBe(false);
+    });
+});
+
+describe('isNearEquivalent — function-body level (statements only legal in a function)', () => {
+    it('drops a whitespace-only difference', () => {
+        expect(isNearEquivalent('return a+b;', 'return a + b;')).toBe(true);
+    });
+
+    it('KEEPS a real change', () => {
+        expect(isNearEquivalent('return a + b;', 'return a - b;')).toBe(false);
+    });
+
+    it('unwraps a no-op TS cast', () => {
+        expect(isNearEquivalent('return x as number;', 'return x;')).toBe(true);
+    });
+
+    it('KEEPS a fragment that is only unparseable as module code (`await` as an identifier)', () => {
+        expect(isNearEquivalent('return await+1;', 'return await + 1;')).toBe(false);
+    });
+
+    it('does not confuse a probe-wrapped fragment with a program that spells out the wrapper', () => {
+        // The function-body level wraps the fragment in `function __probe__(){…}`.
+        // A fragment that closes that wrapper early and reopens another function
+        // yields the SAME tree as a program spelling it out — but at another level.
+        const program = 'function __probe__(){\n}\nfoo;\nfunction g(){\n}';
+        const fragment = '}\nfoo;\nfunction g(){';
+        expect(isNearEquivalent(program, fragment)).toBe(false);
+    });
+});

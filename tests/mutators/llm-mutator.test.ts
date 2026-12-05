@@ -15,10 +15,11 @@
  * naming one category leaves the others on the same span live.
  */
 
-import { describe, expect, it } from 'bun:test';
+import { afterEach, describe, expect, it, jest } from 'bun:test';
 import { parseSync as parse, traverse } from '@babel/core';
 import { isConditionalExpression, type Node } from '@babel/types';
 
+import * as registry from '../../src/instrumenter-registry';
 import {
     buildLlmMutatorMap,
     type LlmMutatorMap,
@@ -395,5 +396,338 @@ describe('createLlmMutators', () => {
             );
             expect([...mutatorFor(map).mutate(shaped)]).toHaveLength(1);
         }
+    });
+});
+
+/** The drop-note line the mutator logs for one entry (the exact wire format). */
+function dropLine(fields: {
+    fileName: string;
+    loc: string;
+    original: string;
+    replacement: string;
+    reason: string;
+}): string {
+    return `stryker-llm: dropped unplaceable candidate ${JSON.stringify(fields)}`;
+}
+
+/** A fixture entry that is valid for this package's parser but not for the instrumenter's. */
+function unparseableEntry(category: LlmCategory = DEFAULT_CATEGORY): ParsedEntry {
+    return {
+        node: parseReplacementFragment('1')!,
+        mutatorName: 'llm/broken',
+        category,
+        replacement: 'a +',
+        original: 'orig',
+    };
+}
+
+const REPARSE_FAILURE = 'Replacement did not parse with the instrumenter’s Babel parser';
+
+describe('createLlmMutators — location and parent edge cases', () => {
+    it('yields nothing, without throwing, when the node loc is null', () => {
+        const abs = '/abs/foo.ts';
+        const map = singleEntryMap(
+            abs,
+            locKeyFromRange(range(0, 4, 9)),
+            entryFor('a > b ? 1 : 0', 'llm/flip'),
+        );
+        expect([...mutatorFor(map).mutate(fakePath(abs, undefined))]).toHaveLength(0);
+    });
+
+    it('serves a path whose parentPath is null (the traversal root)', () => {
+        const abs = '/abs/foo.ts';
+        const map = singleEntryMap(
+            abs,
+            locKeyFromRange(range(0, 4, 9)),
+            entryFor('a > b ? 1 : 0', 'llm/flip'),
+        );
+        const root = {
+            ...fakePath(abs, babelRange(1, 4, 9)),
+            parentPath: null,
+        } as unknown as NodePath;
+        const notes: string[] = [];
+        expect([
+            ...mutatorFor(map, DEFAULT_CATEGORY, l => notes.push(l)).mutate(root),
+        ]).toHaveLength(1);
+        expect(notes).toEqual([]);
+    });
+
+    it('drops, with the reason, a candidate whose parent list is not an array', () => {
+        const abs = '/abs/foo.ts';
+        const key = locKeyFromRange(range(0, 4, 9));
+        const map = singleEntryMap(abs, key, entryFor('a > b ? 1 : 0', 'llm/flip'));
+        const path = {
+            ...fakePath(abs, babelRange(1, 4, 9)),
+            key: 0,
+            listKey: 'elements',
+            parentPath: { node: { type: 'ArrayExpression', elements: 'not-a-list' } },
+        } as unknown as NodePath;
+        const notes: string[] = [];
+        expect([...mutatorFor(map, DEFAULT_CATEGORY, l => notes.push(l)).mutate(path)]).toEqual([]);
+        expect(notes).toEqual([
+            dropLine({
+                fileName: abs,
+                loc: key,
+                original: 'orig',
+                replacement: 'a > b ? 1 : 0',
+                reason: 'Expected parent list elements',
+            }),
+        ]);
+    });
+
+    it('checks a replacement in the middle of a list against the whole list', () => {
+        const file = '/abs/list-index.ts';
+        const path = pathFor(
+            'const values = [first, signal];',
+            p => p.isIdentifier() && (p.node as { name?: string }).name === 'signal',
+            file,
+        );
+        const map = singleEntryMap(
+            file,
+            locKeyFromBabelLoc(path.node.loc!),
+            entryFor('null', 'llm/list-index'),
+        );
+        const out = [...mutatorFor(map).mutate(path)];
+        expect(out).toHaveLength(1);
+        expect(out[0]!.type).toBe('NullLiteral');
+    });
+
+    it('drops a replacement that the parent list field would reject', () => {
+        // `{ signal: 1 }`'s property sits in `properties`, which takes no expressions.
+        const file = '/abs/list-reject.ts';
+        const path = pathFor(
+            'const output = { signal: 1 };',
+            p => p.node.type === 'ObjectProperty',
+            file,
+        );
+        const key = locKeyFromBabelLoc(path.node.loc!);
+        const map = singleEntryMap(file, key, entryFor('null', 'llm/list-reject'));
+        const notes: string[] = [];
+        expect([
+            ...mutatorFor(map, DEFAULT_CATEGORY, l => notes.push(l)).mutate(path),
+        ]).toHaveLength(0);
+        expect(notes).toHaveLength(1);
+        expect(notes[0]).toStartWith(
+            `stryker-llm: dropped unplaceable candidate {"fileName":"${file}","loc":"${key}","original":"orig","replacement":"null","reason":"`,
+        );
+    });
+
+    it('logs and skips a replacement the instrumenter parser rejects', () => {
+        const abs = '/abs/foo.ts';
+        const key = locKeyFromRange(range(0, 4, 9));
+        const map = singleEntryMap(abs, key, unparseableEntry());
+        const notes: string[] = [];
+        expect([
+            ...mutatorFor(map, DEFAULT_CATEGORY, l => notes.push(l)).mutate(
+                fakePath(abs, babelRange(1, 4, 9)),
+            ),
+        ]).toEqual([]);
+        expect(notes).toEqual([
+            dropLine({
+                fileName: abs,
+                loc: key,
+                original: 'orig',
+                replacement: 'a +',
+                reason: REPARSE_FAILURE,
+            }),
+        ]);
+    });
+
+    it('does not throw when a dropped candidate has no log sink', () => {
+        const abs = '/abs/foo.ts';
+        const map = singleEntryMap(abs, locKeyFromRange(range(0, 4, 9)), unparseableEntry());
+        expect([...mutatorFor(map).mutate(fakePath(abs, babelRange(1, 4, 9)))]).toEqual([]);
+    });
+});
+
+describe('createLlmMutators — shorthand properties are served only by the object lift', () => {
+    const file = '/abs/shorthand-skip.ts';
+    const keyOf = (p: NodePath): string | number | undefined =>
+        (p as unknown as { key?: string | number }).key;
+
+    it.each([
+        ['the property itself', (p: NodePath) => p.node.type === 'ObjectProperty'],
+        [
+            'its key identifier',
+            (p: NodePath) =>
+                p.isIdentifier() &&
+                p.parentPath?.node.type === 'ObjectProperty' &&
+                keyOf(p) === 'key',
+        ],
+        [
+            'its value identifier',
+            (p: NodePath) =>
+                p.isIdentifier() &&
+                p.parentPath?.node.type === 'ObjectProperty' &&
+                keyOf(p) === 'value',
+        ],
+    ])('yields nothing in place for %s, and logs nothing', (_name, predicate) => {
+        const path = pathFor('const output = { signal };', predicate, file);
+        const map = singleEntryMap(
+            file,
+            locKeyFromBabelLoc(path.node.loc!),
+            entryFor('null', 'llm/shorthand-skip'),
+        );
+        const notes: string[] = [];
+        expect([
+            ...mutatorFor(map, DEFAULT_CATEGORY, l => notes.push(l)).mutate(path),
+        ]).toHaveLength(0);
+        expect(notes).toEqual([]);
+    });
+
+    it('still serves the value of a shorthand property in a destructuring pattern', () => {
+        const path = pathFor(
+            'const { signal } = source;',
+            p => p.isIdentifier() && keyOf(p) === 'value',
+            file,
+        );
+        const map = singleEntryMap(
+            file,
+            locKeyFromBabelLoc(path.node.loc!),
+            entryFor('null', 'llm/pattern'),
+        );
+        expect([...mutatorFor(map).mutate(path)]).toHaveLength(1);
+    });
+
+    it('lifts only the property at the entry, expanding it to `key: <fragment>` and keeping the rest', () => {
+        const path = pathFor('const output = { a, signal, b };', p => p.isObjectExpression(), file);
+        const original = path.node as unknown as {
+            properties: Array<{ key: Node; value: Node; shorthand: boolean; computed: boolean }>;
+        };
+        const [before, target, after] = original.properties as [
+            (typeof original.properties)[number],
+            (typeof original.properties)[number],
+            (typeof original.properties)[number],
+        ];
+        const map = singleEntryMap(
+            file,
+            locKeyFromBabelLoc(target.key.loc!),
+            entryFor('null', 'llm/lift', 'LlmConstant'),
+        );
+        const out = [...mutatorFor(map, 'LlmConstant').mutate(path)] as unknown as Array<{
+            type: string;
+            properties: typeof original.properties;
+        }>;
+        expect(out).toHaveLength(1);
+        expect(out[0]!.type).toBe('ObjectExpression');
+        const [first, lifted, last] = out[0]!.properties as [
+            (typeof original.properties)[number],
+            (typeof original.properties)[number],
+            (typeof original.properties)[number],
+        ];
+        expect(first).toBe(before);
+        expect(last).toBe(after);
+        expect(lifted.key).toBe(target.key);
+        expect(lifted.value.type).toBe('NullLiteral');
+        expect(lifted.computed).toBe(false);
+        expect(lifted.shorthand).toBe(false);
+        // The original object is untouched.
+        expect(original.properties).toEqual([before, target, after]);
+        expect(target.shorthand).toBe(true);
+    });
+
+    it('lifts one object per entry at that property, skipping non-shorthand properties', () => {
+        const path = pathFor('const output = { a: 1, signal };', p => p.isObjectExpression(), file);
+        const properties = (path.node as unknown as { properties: Array<{ key: Node }> })
+            .properties;
+        const map: LlmMutatorMap = new Map([
+            [
+                file,
+                new Map([
+                    [
+                        locKeyFromBabelLoc(properties[1]!.key.loc!),
+                        [
+                            entryFor('null', 'llm/lift-1', 'LlmConstant'),
+                            entryFor('0', 'llm/lift-2', 'LlmConstant'),
+                        ],
+                    ],
+                    // A non-shorthand property's key is never lifted.
+                    [
+                        locKeyFromBabelLoc(properties[0]!.key.loc!),
+                        [entryFor('null', 'llm/not-lifted', 'LlmConstant')],
+                    ],
+                ]),
+            ],
+        ]);
+        const out = [...mutatorFor(map, 'LlmConstant').mutate(path)] as unknown as Array<{
+            properties: Array<{ value: { type: string } }>;
+        }>;
+        expect(out.map(o => o.properties[1]!.value.type)).toEqual([
+            'NullLiteral',
+            'NumericLiteral',
+        ]);
+        expect(out.map(o => o.properties[0]!.value.type)).toEqual([
+            'NumericLiteral',
+            'NumericLiteral',
+        ]);
+    });
+
+    describe('when the lifted property cannot be built', () => {
+        afterEach(() => {
+            jest.restoreAllMocks();
+        });
+
+        /** A `{ signal }` object, its lift map, and a parser that returns `parsed`. */
+        function liftWith(parsed: unknown): { path: NodePath; map: LlmMutatorMap; key: string } {
+            const path = pathFor('const output = { signal };', p => p.isObjectExpression(), file);
+            const property = (path.node as unknown as { properties: Array<{ key: Node }> })
+                .properties[0]!;
+            const key = locKeyFromBabelLoc(property.key.loc!);
+            jest.spyOn(registry, 'parseInstrumenterExpression').mockReturnValue(
+                parsed as ReturnType<typeof registry.parseInstrumenterExpression>,
+            );
+            return {
+                path,
+                key,
+                map: singleEntryMap(file, key, entryFor('null', 'llm/bad-node', 'LlmConstant')),
+            };
+        }
+
+        it('logs the validation error and skips a replacement that is not an expression', () => {
+            const { path, key, map } = liftWith({ type: 'DebuggerStatement' });
+            const notes: string[] = [];
+            expect([...mutatorFor(map, 'LlmConstant', l => notes.push(l)).mutate(path)]).toEqual(
+                [],
+            );
+            expect(notes).toEqual([
+                dropLine({
+                    fileName: file,
+                    loc: key,
+                    original: 'orig',
+                    replacement: 'null',
+                    reason: 'Property value of ObjectProperty expected node to be of a type ["Expression","PatternLike"] but instead got "DebuggerStatement"',
+                }),
+            ]);
+        });
+
+        it('rethrows anything that is not a validation TypeError', () => {
+            const boom = new Error('boom');
+            const hostile = {
+                get type(): never {
+                    throw boom;
+                },
+            };
+            const { path, map } = liftWith(hostile);
+            expect(() => [...mutatorFor(map, 'LlmConstant').mutate(path)]).toThrow(boom);
+        });
+    });
+
+    it('logs and skips a lifted replacement the instrumenter parser rejects', () => {
+        const path = pathFor('const output = { signal };', p => p.isObjectExpression(), file);
+        const property = (path.node as unknown as { properties: Array<{ key: Node }> })
+            .properties[0]!;
+        const key = locKeyFromBabelLoc(property.key.loc!);
+        const map = singleEntryMap(file, key, unparseableEntry('LlmConstant'));
+        const notes: string[] = [];
+        expect([...mutatorFor(map, 'LlmConstant', l => notes.push(l)).mutate(path)]).toEqual([]);
+        expect(notes).toEqual([
+            dropLine({
+                fileName: file,
+                loc: key,
+                original: 'orig',
+                replacement: 'a +',
+                reason: REPARSE_FAILURE,
+            }),
+        ]);
     });
 });

@@ -62,11 +62,12 @@ export function isNode(value: unknown): value is AnyNode {
 
 /**
  * Yield each direct child node (or node in a child array) of `node`.
- * @yields each direct child AST node, skipping non-node fields (loc/type/extra).
+ * @yields each direct child AST node, skipping the `loc` and `extra` fields
+ *   (the `type` tag is a string, so it is never a child).
  */
 export function* childNodes(node: AnyNode): Generator<AnyNode> {
     for (const key of Object.keys(node)) {
-        if (key === 'loc' || key === 'type' || key === 'extra') {
+        if (key === 'loc' || key === 'extra') {
             continue;
         }
         const value = node[key];

@@ -92,3 +92,63 @@ describe('promiseCombinatorSwapMutator', () => {
         expect(slowDone).toBe(true);
     });
 });
+
+describe('promiseCombinatorSwapMutator — receivers, arguments and array cardinality', () => {
+    it.each([
+        ['a receiver that is not Promise', 'async function f(){await Other.all(xs)}'],
+        ['an inherited Promise member', 'async function f(){await Promise.constructor(xs)}'],
+        ['a spread argument', 'async function f(){await Promise.all(...xs)}'],
+        ['an extra argument', 'async function f(){await Promise.all(xs, extra)}'],
+        ['no argument', 'async function f(){await Promise.all()}'],
+    ])('skips %s', (_name, code) => {
+        expect(mutate(code)).toHaveLength(0);
+    });
+
+    it.each([
+        // [combinator, array literal, expected swaps in table order]
+        ['all', '[a, b]', ['allSettled', 'race']],
+        ['all', '[a, ...b]', ['allSettled', 'race']],
+        ['all', '[...a]', ['allSettled', 'race']],
+        ['all', '[a]', ['allSettled']],
+        ['all', '[]', []],
+        ['allSettled', '[]', ['all']],
+        ['allSettled', '[a]', ['all']],
+        ['allSettled', '[a, b]', ['all']],
+        ['any', '[]', ['all']],
+        ['any', '[a]', ['all']],
+        ['any', '[a, b]', ['all']],
+        ['race', '[]', ['all']],
+        ['race', '[a]', []],
+        ['race', '[a, b]', ['all']],
+        ['race', '[...a]', ['all']],
+    ])('swaps Promise.%s(%s) to exactly %j', (name, array, expected) => {
+        const code = `async function f(){await Promise.${name}(${array})}`;
+        expect(mutate(code).map(method)).toEqual(expected);
+    });
+
+    it('yields fresh calls that leave the original untouched', () => {
+        const ast = parse('async function f(){await Promise.all(xs)}', {
+            sourceType: 'module',
+            configFile: false,
+            babelrc: false,
+            parserOpts: { plugins: ['typescript'] },
+        });
+        let found: NodePath | undefined;
+        traverse(ast, {
+            enter(p) {
+                if (!found && p.isCallExpression()) {
+                    found = p;
+                    p.stop();
+                }
+            },
+        });
+        const original = found!.node as CallExpression;
+        const swaps = [...promiseCombinatorSwapMutator.mutate(found!)] as CallExpression[];
+        expect(swaps).toHaveLength(2);
+        expect(method(original)).toBe('all');
+        expect(swaps[0]).not.toBe(swaps[1]);
+        expect(swaps[0]!.callee).not.toBe(swaps[1]!.callee);
+        expect(swaps[0]!.callee).not.toBe(original.callee);
+        expect(swaps[0]!.arguments[0]).not.toBe(original.arguments[0]);
+    });
+});

@@ -25,6 +25,28 @@ describe('computeMutantId', () => {
         expect(id).toMatch(/^[0-9a-f]{64}$/);
     });
 
+    it('is the SHA-256 of the NUL-joined fileName, line:col-line:col range and replacement (a pinned id)', () => {
+        // The id is baked into instrumented source and the reports; changing the
+        // encoding would silently invalidate every cache, so pin the exact digest.
+        expect(computeMutantId(BASE)).toBe(
+            '434a10d740c89d3cfae8b4c26e6fcc7b7dc876e55b3fa7e0f844a16df12a93d7',
+        );
+    });
+
+    it('does not collide when a file name ending in a digit shifts into the range', () => {
+        const a = computeMutantId({
+            ...BASE,
+            fileName: 'f1',
+            range: { start: { line: 1, column: 2 }, end: { line: 3, column: 4 } },
+        });
+        const b = computeMutantId({
+            ...BASE,
+            fileName: 'f',
+            range: { start: { line: 11, column: 2 }, end: { line: 3, column: 4 } },
+        });
+        expect(a).not.toBe(b);
+    });
+
     it('is identical for identical salient inputs', () => {
         expect(computeMutantId(BASE)).toBe(computeMutantId({ ...BASE }));
     });

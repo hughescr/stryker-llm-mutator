@@ -8,7 +8,7 @@
  * as the original. The normalization ignores ONLY:
  *   • whitespace,
  *   • redundant wrapping parens, and
- *   • a redundant runtime-identity TS cast (`x as T` / `<T>x` → `x`).
+ *   • a redundant runtime-identity TS cast (`x as T` / `x satisfies T` → `x`).
  * NOTHING ELSE.
  *
  * It must NOT drop literal-format changes (`0x10` vs `16`, `1e3` vs `1000`,
@@ -80,39 +80,37 @@ function parseForCompare(code: string): { node: Node; level: number } | undefine
 /**
  * TS cast/assertion wrapper node types whose RUNTIME value is exactly their
  * operand, so unwrapping them is a runtime-identity normalization. NOTE: the
- * angle-bracket `<T>x` assertion (`TSTypeAssertion`) is listed for completeness
- * but is unreachable here because the `jsx` parser plugin claims `<T>` as a JSX
- * element — so an angle-bracket cast is conservatively KEPT (never false-dropped),
- * which is the correct conservative behavior. The `as` and `satisfies` forms are
- * the ones that actually normalize.
+ * angle-bracket `<T>x` assertion (`TSTypeAssertion`) is deliberately absent: the
+ * `jsx` parser plugin claims `<T>` as a JSX element, so it never parses and an
+ * angle-bracket cast is conservatively KEPT (never false-dropped). The `as` and
+ * `satisfies` forms are the ones that actually normalize.
  */
-const TS_CAST_TYPES = new Set(['TSAsExpression', 'TSTypeAssertion', 'TSSatisfiesExpression']);
+const TS_CAST_TYPES = new Set(['TSAsExpression', 'TSSatisfiesExpression']);
 
-/** Literal node types whose `extra.raw` we KEEP so a format change stays distinct. */
-const LITERAL_TYPES = new Set([
-    'NumericLiteral',
-    'StringLiteral',
-    'BigIntLiteral',
-    'DecimalLiteral',
-]);
+/**
+ * Literal node types whose `extra.raw` we KEEP so a format change stays distinct.
+ * (No `DecimalLiteral`: the parser's `decimal` plugin is not enabled.)
+ */
+const LITERAL_TYPES = new Set(['NumericLiteral', 'StringLiteral', 'BigIntLiteral']);
 
 /**
  * Produce a canonical, comparable representation of an AST node:
- *   • strip `start`/`end`/`loc`/`range`/`comments`/`leadingComments`/
- *     `trailingComments`/`innerComments` (position + comments never affect
- *     runtime behavior),
+ *   • strip `start`/`end`/`comments`/`leadingComments`/`trailingComments`/
+ *     `innerComments` (position + comments never affect runtime behavior),
  *   • UNWRAP TS cast expressions to their operand (runtime identity),
  *   • for literal nodes, KEEP `extra.raw` (so `0x10` ≠ `16` stays a real change);
  *     for all other nodes, DROP `extra` (it only carries source-text trivia),
- *   • recurse into child nodes and arrays.
+ *   • recurse into child nodes; an array is walked like an object keyed by index.
+ *
+ * Keys keep the parser's insertion order, which is deterministic for a given
+ * syntax: a spelling that the parser lays out differently is KEPT, never
+ * false-dropped. A node's `loc` needs no strip of its own — its positions sit
+ * under `start`/`end`, and the rest is the identifier's own name.
  *
  * The output is a plain JSON-serializable structure; two nodes are
  * near-equivalent iff their canonical forms `JSON.stringify` equal.
  */
 function canonicalize(value: unknown): unknown {
-    if (Array.isArray(value)) {
-        return value.map(canonicalize);
-    }
     if (typeof value === 'bigint') {
         // `JSON.stringify` cannot encode a bigint, and Babel 8 stores
         // `BigIntLiteral.value` (and `extra.rawValue`) as one.
@@ -130,7 +128,7 @@ function canonicalize(value: unknown): unknown {
 
     const out: Record<string, unknown> = {};
     const keepExtra = typeof node.type === 'string' && LITERAL_TYPES.has(node.type);
-    for (const key of Object.keys(node).sort()) {
+    for (const key of Object.keys(node)) {
         if (isTriviaKey(key) || (key === 'extra' && !keepExtra)) {
             continue;
         }
@@ -143,8 +141,6 @@ function canonicalize(value: unknown): unknown {
 const TRIVIA_KEYS = new Set([
     'start',
     'end',
-    'loc',
-    'range',
     'comments',
     'errors',
     'leadingComments',

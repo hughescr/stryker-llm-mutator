@@ -86,6 +86,14 @@ describe('buildLlmMutatorMap', () => {
         const { map } = buildLlmMutatorMap([repl()]);
         const entry = map.get('/abs/foo.ts')!.get('1:4-1:9')![0]!;
         expect(entry.rationale).toBeUndefined();
+        // Absent, not present-as-undefined: the entry has no `rationale` key at all.
+        expect(Object.keys(entry).toSorted()).toEqual([
+            'category',
+            'mutatorName',
+            'node',
+            'original',
+            'replacement',
+        ]);
     });
 
     it('drops-and-logs a statement-shaped replacement rather than throwing', () => {

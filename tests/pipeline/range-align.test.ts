@@ -491,3 +491,142 @@ describe('alignCandidateRange — not-expression-placeable (Stryker placement si
         ).toBe('o.next');
     });
 });
+
+/*
+ * Scoping and span-boundary behaviour of the two walks (exact-span and shape),
+ * and the strictness of the parse the walks run on.
+ */
+describe('alignCandidateRange — function-scoped search', () => {
+    it('reports a verbatim (not recovered) match when the same text also sits outside the function', () => {
+        const file =
+            'const early = hour >= 12;\n' +
+            'function isAfternoon(hour) {\n    return hour >= 12;\n}';
+        const fnStart = file.indexOf('function');
+        expect(
+            expectSuccess(alignCandidateRange(file, fnStart, file.length, 'hour >= 12')),
+        ).toEqual({
+            range: { start: { line: 2, column: 11 }, end: { line: 2, column: 21 } },
+            original: 'hour >= 12',
+            recovered: false,
+        });
+    });
+
+    it('does not find a needle that occurs only OUTSIDE the function', () => {
+        const file = 'const early = hour >= 12;\nfunction f(x) {\n    return x;\n}';
+        const fnStart = file.indexOf('function');
+        expect(alignCandidateRange(file, fnStart, file.length, 'hour >= 12')).toEqual({
+            dropped: true,
+            reason: 'not-found',
+        });
+    });
+
+    it('stops the function at its end offset', () => {
+        const file = 'function f(x) {\n    return x;\n}\nconst late = hour >= 12;';
+        const fnEnd = file.indexOf('\nconst');
+        expect(alignCandidateRange(file, 0, fnEnd, 'hour >= 12')).toEqual({
+            dropped: true,
+            reason: 'not-found',
+        });
+    });
+});
+
+describe('alignCandidateRange — structural search span boundaries', () => {
+    const FILE = 'foo(a+1);';
+    const NODE_START = FILE.indexOf('a+1');
+    const NODE_END = NODE_START + 'a+1'.length;
+
+    it.each([
+        ['exactly the node', NODE_START, NODE_END],
+        ['starting at the node and running past it', NODE_START, FILE.length],
+        ['starting before the node and ending at it', 0, NODE_END],
+    ])('re-finds a shape match inside a function range %s', (_name, fnStart, fnEnd) => {
+        const ok = expectSuccess(alignCandidateRange(FILE, fnStart, fnEnd, 'a + 1'));
+        expect(ok.original).toBe('a+1');
+        expect(ok.recovered).toBe(true);
+    });
+
+    it.each([
+        ['starts inside the node', NODE_START + 1, FILE.length],
+        ['ends inside the node', 0, NODE_END - 1],
+    ])(
+        'does not re-find a shape match that is only partly inside a function range that %s',
+        (_name, fnStart, fnEnd) => {
+            expect(alignCandidateRange(FILE, fnStart, fnEnd, 'a + 1')).toEqual({
+                dropped: true,
+                reason: 'not-found',
+            });
+        },
+    );
+});
+
+describe('alignCandidateRange — same-span siblings and ancestor chains', () => {
+    const NOT_PLACEABLE = { dropped: true, reason: 'not-expression-placeable' } as const;
+
+    it('judges a shorthand destructured binding by its VALUE node (key and value share one span)', () => {
+        // `{ b }` has a key and a value with identical spans; the walk's last match
+        // (the value, an ObjectPattern child) is the one whose ancestors decide.
+        const file = 'function f(o) {\n    const { b } = o;\n    return 1;\n}\n';
+        expect(alignCandidateRange(file, 0, file.length, 'b')).toEqual(NOT_PLACEABLE);
+    });
+
+    it('keeps a shorthand object-literal property (the value is a referenced expression)', () => {
+        const file = 'function f(flags) {\n    return { flags };\n}\n';
+        const start = file.indexOf('return');
+        expect(expectSuccess(alignCandidateRange(file, start, file.length, 'flags')).range).toEqual(
+            { start: { line: 1, column: 13 }, end: { line: 1, column: 18 } },
+        );
+    });
+
+    it('uses the true parent chain, not earlier siblings, for a structurally re-found node', () => {
+        // `(b)` is absent verbatim, so `b` is found by shape. Its key sibling `a`
+        // was visited first and must not leak into the ancestor chain: the true
+        // parent is the ObjectPattern property, where `b` is a binding.
+        const file = 'function f(o) {\n    const { a: b } = o;\n    return 1;\n}\n';
+        expect(alignCandidateRange(file, 0, file.length, '(b)')).toEqual(NOT_PLACEABLE);
+    });
+});
+
+describe('alignCandidateRange — placement rules apply only to chain nodes', () => {
+    const NOT_PLACEABLE = { dropped: true, reason: 'not-expression-placeable' } as const;
+
+    /** A destructuring with a computed key, the one position where bubbling past an invalid placement ends at a statement. */
+    function computedKey(key: string): string {
+        return `function f(obj) {\n    const { [${key}]: v } = obj;\n    return v;\n}\n`;
+    }
+
+    it('keeps a plain identifier that is the object of a member under a computed key', () => {
+        const file = computedKey('k.y');
+        expect(expectSuccess(alignCandidateRange(file, 0, file.length, 'k')).original).toBe('k');
+    });
+
+    it('keeps the value of an object-literal property nested in a computed key', () => {
+        const file = computedKey('{ a: kk }');
+        expect(expectSuccess(alignCandidateRange(file, 0, file.length, 'kk')).original).toBe('kk');
+    });
+
+    it('drops a member chain that is the OBJECT of a computed member access', () => {
+        const file = computedKey('a.b[c]');
+        expect(alignCandidateRange(file, 0, file.length, 'a.b')).toEqual(NOT_PLACEABLE);
+    });
+
+    it('keeps a member chain passed as a call ARGUMENT (only the callee is part of the chain)', () => {
+        const file = computedKey('g(o.a)');
+        expect(expectSuccess(alignCandidateRange(file, 0, file.length, 'o.a')).original).toBe(
+            'o.a',
+        );
+    });
+
+    it('drops a member chain used as a call CALLEE', () => {
+        const file = computedKey('o.a(z)');
+        expect(alignCandidateRange(file, 0, file.length, 'o.a')).toEqual(NOT_PLACEABLE);
+    });
+});
+
+describe('alignCandidateRange — parse strictness', () => {
+    it('throws on a file with a recoverable syntax error instead of aligning against a patched AST', () => {
+        const file = 'function f() {\n    let a = 1;\n    let a = 2;\n    return a;\n}\n';
+        expect(() => alignCandidateRange(file, 0, file.length, 'a')).toThrow(
+            /already been declared/,
+        );
+    });
+});

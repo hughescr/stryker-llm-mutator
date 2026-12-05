@@ -90,11 +90,7 @@ export function isLlmMutatorName(name: string): boolean {
  * {@link BabelLoc}. The `@babel/types` `Node.loc` is `SourceLocation | null`.
  */
 function readLoc(node: Node): BabelLoc | undefined {
-    const loc = node.loc;
-    if (loc === null || loc === undefined) {
-        return undefined;
-    }
-    return loc;
+    return node.loc ?? undefined;
 }
 
 /**
@@ -185,9 +181,7 @@ function* yieldEntries(
     const entries = byLoc.get(locKey)?.filter(e => e.category === category);
     const drop = dropNote(fileName, log);
 
-    if (path.isObjectExpression?.()) {
-        yield* yieldShorthandLifts(path, byLoc, category, drop);
-    }
+    yield* yieldShorthandLifts(path, byLoc, category, drop);
 
     if (entries === undefined || isInsideShorthandProperty(path)) {
         return;

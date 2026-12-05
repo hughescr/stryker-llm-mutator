@@ -10,12 +10,13 @@ import {
 
 import type { NodeMutator } from './types';
 
-const SWAP_TABLE: Readonly<Record<string, readonly string[]>> = {
-    all: ['allSettled', 'race'],
-    allSettled: ['all'],
-    race: ['all'],
-    any: ['all'],
-};
+/** A `Map` so inherited keys such as `constructor` are never mistaken for combinators. */
+const SWAP_TABLE: ReadonlyMap<string, readonly string[]> = new Map([
+    ['all', ['allSettled', 'race']],
+    ['allSettled', ['all']],
+    ['race', ['all']],
+    ['any', ['all']],
+]);
 
 /** Swap an unshadowed global Promise combinator only when its awaited value is discarded. */
 export const promiseCombinatorSwapMutator: NodeMutator = {
@@ -35,15 +36,18 @@ export const promiseCombinatorSwapMutator: NodeMutator = {
             callee.computed ||
             !isIdentifier(callee.object, { name: 'Promise' }) ||
             !isIdentifier(callee.property) ||
-            !Object.hasOwn(SWAP_TABLE, callee.property.name) ||
             node.arguments.length !== 1 ||
             !isExpression(node.arguments[0]) ||
+            // An await's only child is its argument, so this call IS what is awaited.
             !awaitPath?.isAwaitExpression() ||
-            awaitPath.node.argument !== node ||
             !awaitPath.parentPath?.isExpressionStatement() ||
             path.scope?.getBinding === undefined ||
             path.scope.getBinding('Promise') !== undefined
         ) {
+            return;
+        }
+        const swapNames = SWAP_TABLE.get(callee.property.name);
+        if (swapNames === undefined) {
             return;
         }
 
@@ -56,15 +60,12 @@ export const promiseCombinatorSwapMutator: NodeMutator = {
             return;
         }
 
-        const swapNames = SWAP_TABLE[callee.property.name];
-        if (swapNames === undefined) {
-            return;
-        }
         for (const swapName of swapNames) {
+            // With one element `all` and `race` settle alike, so swapping between
+            // them (`all` → `race`, and `race` → `all`) changes nothing observable.
             if (
                 knownCardinality === 1 &&
-                ((callee.property.name === 'all' && swapName === 'race') ||
-                    (callee.property.name === 'race' && swapName === 'all'))
+                (callee.property.name === 'race' || swapName === 'race')
             ) {
                 continue;
             }

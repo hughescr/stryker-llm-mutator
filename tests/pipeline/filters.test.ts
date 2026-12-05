@@ -45,6 +45,33 @@ describe('isParseable', () => {
         expect(isParseable('<div className="a">{x}</div>')).toBe(true);
     });
 
+    it.each([
+        ['an anonymous function (an expression, never a statement)', 'function () {}'],
+        ['an object literal asserted to a type (TS, expression-only)', '{ a: 1 } as T'],
+    ])('accepts %s at the expression level', (_name, code) => {
+        expect(isParseable(code)).toBe(true);
+    });
+
+    it.each([
+        ['a top-level declaration', 'const a = 1;'],
+        ['a module export', 'export const a = 1;'],
+        ['a TypeScript module declaration', 'export type A = { a: number };'],
+    ])('accepts %s at the program level', (_name, code) => {
+        expect(isParseable(code)).toBe(true);
+    });
+
+    it('accepts TypeScript syntax inside a function-body-only statement', () => {
+        expect(isParseable('return x as number;')).toBe(true);
+    });
+
+    it.each([
+        ['a redeclaration in a program', 'let a;\nlet a;'],
+        ['a redeclaration in a function body', 'return 1;\nlet a;\nlet a;'],
+        ['a redeclaration inside an expression', '() => {\n    let a;\n    let a;\n}'],
+    ])('rejects %s (recoverable syntax errors are not recovered)', (_name, code) => {
+        expect(isParseable(code)).toBe(false);
+    });
+
     it('rejects a truncated expression', () => {
         expect(isParseable('a +')).toBe(false);
     });

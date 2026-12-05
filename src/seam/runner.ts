@@ -65,10 +65,15 @@ export interface RunMutantsOptions {
     timeoutMs?: number;
     /** Path to the `bun` binary. Defaults to `'bun'` (resolved on PATH). */
     bunPath?: string;
+    /**
+     * Process spawner, injectable so tests can drive the child's events without
+     * starting a real `bun test`. Defaults to `node:child_process`'s `spawn`.
+     */
+    spawnFn?: typeof spawn;
 }
 
 /** Outcome of running the fixture's tests once. */
-interface TestRunOutcome {
+export interface TestRunOutcome {
     /** True if the test process exited zero (all tests passed). */
     passed: boolean;
     /** True if the run was killed for exceeding the timeout. */
@@ -80,25 +85,20 @@ interface TestRunOutcome {
 }
 
 /**
- * Run `bun test` in `cwd`, with `activeMutantId` activated (or none, for the
- * baseline), and report whether it passed. The process is killed if it exceeds
- * `timeoutMs`.
+ * Run `bun test` in `cwd`, with `activeMutantId` activated, and report whether
+ * it passed. The process is killed if it exceeds `timeoutMs`.
  */
-function runBunTest(
+export function runBunTest(
     cwd: string,
     bunPath: string,
-    activeMutantId: string | undefined,
+    activeMutantId: string,
     timeoutMs: number,
+    spawnFn: typeof spawn = spawn,
 ): Promise<TestRunOutcome> {
     return new Promise(resolve => {
-        const env: Record<string, string> = { ...process.env } as Record<string, string>;
-        if (activeMutantId === undefined) {
-            delete env[ACTIVE_MUTANT_ENV];
-        } else {
-            env[ACTIVE_MUTANT_ENV] = activeMutantId;
-        }
+        const env = { ...process.env, [ACTIVE_MUTANT_ENV]: activeMutantId };
 
-        const child = spawn(bunPath, ['test'], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
+        const child = spawnFn(bunPath, ['test'], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
         let output = '';
         let timedOut = false;
         child.stdout.setEncoding('utf8');
@@ -129,6 +129,32 @@ function runBunTest(
             resolve({ passed: code === 0 && !timedOut, timedOut, errored: false, output });
         });
     });
+}
+
+/**
+ * Score one finished test run: `error` when the process never ran (a harness
+ * failure, NOT a kill — classifying it as killed would be false coverage,
+ * development-plan §7), `timeout` when it was killed for running too long,
+ * `killed` when the suite failed under the mutant, `survived` when it passed.
+ * Only a non-surviving mutant carries a `detail`: the run output, trimmed and
+ * capped at 2000 characters.
+ */
+export function scoreOutcome(id: string, outcome: TestRunOutcome): MutantRunResult {
+    let status: MutantRunStatus;
+    if (outcome.errored) {
+        status = 'error';
+    } else if (outcome.timedOut) {
+        status = 'timeout';
+    } else if (!outcome.passed) {
+        status = 'killed';
+    } else {
+        status = 'survived';
+    }
+    return {
+        id,
+        status,
+        detail: status === 'survived' ? undefined : outcome.output.trim().slice(0, 2000),
+    };
 }
 
 /**
@@ -169,6 +195,7 @@ export async function runMutants(
 ): Promise<MutantRunResult[]> {
     const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     const bunPath = options.bunPath ?? 'bun';
+    const spawnFn = options.spawnFn ?? spawn;
     const dir = await materializeFixture(options.files, options.extraFiles ?? []);
 
     try {
@@ -177,25 +204,8 @@ export async function runMutants(
             // Sequential by design: each mutant must be scored with only itself
             // active, so we cannot parallelise within one shared fixture dir.
             // oxlint-disable-next-line no-await-in-loop
-            const outcome = await runBunTest(dir, bunPath, mutant.id, timeoutMs);
-            let status: MutantRunStatus;
-            if (outcome.errored) {
-                // The test process never ran (e.g. bun binary missing). This is a
-                // harness failure, NOT a kill — classifying it as killed would be
-                // false coverage (development-plan §7).
-                status = 'error';
-            } else if (outcome.timedOut) {
-                status = 'timeout';
-            } else if (!outcome.passed) {
-                status = 'killed';
-            } else {
-                status = 'survived';
-            }
-            results.push({
-                id: mutant.id,
-                status,
-                detail: status === 'survived' ? undefined : outcome.output.trim().slice(0, 2000),
-            });
+            const outcome = await runBunTest(dir, bunPath, mutant.id, timeoutMs, spawnFn);
+            results.push(scoreOutcome(mutant.id, outcome));
         }
         return results;
     } finally {

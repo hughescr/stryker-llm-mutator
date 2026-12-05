@@ -109,7 +109,7 @@ describe('seam instrument() + runMutants() edge cases', () => {
         const runResults = await runMutants(result.mutants, {
             files: result.files,
             extraFiles: [{ name: 'calc.test.ts', content: hangingTest }],
-            timeoutMs: 1_000,
+            timeoutMs: 10,
         });
         expect(runResults[0]!.status).toBe('timeout');
     });

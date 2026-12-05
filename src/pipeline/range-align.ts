@@ -107,13 +107,12 @@ import { type AnyNode, BABEL_PLUGINS, childNodes, toStrykerRange } from './babel
 import { expressionShape, nodeShape } from './fingerprint';
 import type { SourceRange } from '../seam/types';
 
-/** A node carrying a non-null `loc` — the shape `toStrykerRange` consumes. */
+/**
+ * A node carrying a non-null `loc` — the shape `toStrykerRange` consumes.
+ * `@babel/parser` populates `loc` on EVERY node it emits, so every node of the
+ * AST walked here is one; the walks cast to it instead of re-checking.
+ */
 type LocatedNode = AnyNode & { loc: NonNullable<AnyNode['loc']> };
-
-/** True when a node has a non-null babel `loc` (always so for `@babel/parser`). */
-function hasLoc(node: AnyNode): node is LocatedNode {
-    return node.loc !== null && node.loc !== undefined;
-}
 
 /** Why a candidate could not be node-aligned (the five §4 Gate 4 drop reasons). */
 export type AlignDropReason =
@@ -199,15 +198,17 @@ function offsetsOf(node: AnyNode): { start: number; end: number } {
 /**
  * Walk the parsed file's AST for the node whose source span `[node.start,
  * node.end)` EXACTLY equals `[absStart, absEnd)`. Returns the deepest such node
- * (the descent naturally reaches the tightest match) together with its ancestor
- * chain, or `undefined` when no node aligns exactly to the located substring.
+ * (the walk visits parents before children, so a later match is a tighter one;
+ * for same-span siblings such as a shorthand property's key and value, the last
+ * one wins) together with its ancestor chain, or `undefined` when no node aligns
+ * exactly to the located substring.
  *
+ * The walk visits every node rather than pruning to the subtrees that contain
+ * the target: the file was just parsed in full, so the extra visits cost far
+ * less than the parse, and a node can only match by span equality anyway.
  * `@babel/parser` always populates numeric `start`/`end` AND a `loc` on every
  * node, including the `Program` root; the `?? -Infinity` fallback makes a (never-
- * observed) missing offset simply fail BOTH the exact-match and the containment
- * test, so such a node neither matches nor is descended into. We only record a
- * match that also carries a `loc` (via {@link hasLoc}), so the returned node is a
- * {@link LocatedNode} the caller can convert without a further guard.
+ * observed) missing offset simply fail the exact-match test.
  */
 function findExactSpanNode(root: AnyNode, absStart: number, absEnd: number): SpanMatch | undefined {
     let match: SpanMatch | undefined;
@@ -216,18 +217,14 @@ function findExactSpanNode(root: AnyNode, absStart: number, absEnd: number): Spa
     const lineage: AnyNode[] = [];
     const visit = (node: AnyNode): void => {
         const { start, end } = offsetsOf(node);
-        if (start === absStart && end === absEnd && hasLoc(node)) {
-            match = { node, ancestors: [...lineage].reverse() };
+        if (start === absStart && end === absEnd) {
+            match = { node: node as LocatedNode, ancestors: [...lineage].reverse() };
         }
-        // Descend only into a node whose span CONTAINS the target — pruning the
-        // walk to the relevant subtree (and avoiding spurious matches elsewhere).
-        if (start <= absStart && end >= absEnd) {
-            lineage.push(node);
-            for (const child of childNodes(node)) {
-                visit(child);
-            }
-            lineage.pop();
+        lineage.push(node);
+        for (const child of childNodes(node)) {
+            visit(child);
         }
+        lineage.pop();
     };
     visit(root);
     return match;
@@ -239,7 +236,9 @@ function findExactSpanNode(root: AnyNode, absStart: number, absEnd: number): Spa
  * note in the module header). Each hit carries its ancestor chain, parent first,
  * so it can be placement-checked exactly like an exact-span match. Only nodes
  * lying wholly inside the function are compared, and a matched node's children
- * are not descended into (a shape cannot equal a shape strictly inside it).
+ * are not descended into (a shape cannot equal a shape strictly inside it). Like
+ * {@link findExactSpanNode} the walk does not prune to the function's subtree:
+ * the span test alone decides, and the parse already cost more than the visits.
  */
 function findShapeMatches(
     root: AnyNode,
@@ -251,12 +250,8 @@ function findShapeMatches(
     const lineage: AnyNode[] = [];
     const visit = (node: AnyNode): void => {
         const { start, end } = offsetsOf(node);
-        // Nothing inside this node can lie inside the function if it does not overlap it.
-        if (end <= fnStart || start >= fnEnd) {
-            return;
-        }
-        if (start >= fnStart && end <= fnEnd && hasLoc(node) && nodeShape(node) === shape) {
-            matches.push({ node, ancestors: [...lineage].reverse() });
+        if (start >= fnStart && end <= fnEnd && nodeShape(node) === shape) {
+            matches.push({ node: node as LocatedNode, ancestors: [...lineage].reverse() });
             return;
         }
         lineage.push(node);
@@ -309,8 +304,9 @@ function isValidPlacerExpression(node: AnyNode, parent: AnyNode): boolean {
     // Part of a member/call/non-null chain (`foo.bar.baz()` — `foo.bar`).
     if (
         (isAnyMemberExpression(node) || isAnyCallExpression(node) || isTSNonNullExpression(node)) &&
-        ((isAnyMemberExpression(parent) &&
-            !((parent as { computed?: boolean }).computed === true && parent.property === node)) ||
+        // (A chain node that is its member parent's `property` is necessarily
+        // COMPUTED — `o[x.y]` — and is then an ordinary operand, not part of the chain.)
+        ((isAnyMemberExpression(parent) && parent.property !== node) ||
             isTSNonNullExpression(parent) ||
             (isAnyCallExpression(parent) && parent.callee === node))
     ) {
