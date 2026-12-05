@@ -131,6 +131,7 @@ describe('operators, calls, members and literals (each on top of `if (x) x;` = r
         ['a two-argument call is one span and rich', 'g(x, x);', 2, 1, 2],
         ['a three-argument call is one span and rich', 'g(x, x, x);', 2, 1, 2],
         ['an unlisted method is not off-by-one', 'x.foo();', 2, 0, 1],
+        ['an optional-member callee is not off-by-one', '(x?.slice)();', 2, 0, 1],
         ['a quoted method name is not an Identifier property', "x['slice']();", 3.5, 1, 1],
     ])('%s', (_name, statements, risk, spans, richness) => {
         const { meta } = only(`function f(x) { ${IF} ${statements} }`);
@@ -225,6 +226,11 @@ describe('`// Stryker disable` scope', () => {
         [
             'a block comment directive works too',
             ['/* Stryker disable next-line all */', 'x;', 'x;'],
+            27,
+        ],
+        [
+            'next-line skips the rest of the directive line, covering the one after it',
+            ['/* Stryker disable next-line all */ x.y;', 'x;', 'x;'],
             27,
         ],
         [

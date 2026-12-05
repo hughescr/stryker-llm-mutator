@@ -330,9 +330,7 @@ function isOffByOneMethodCall(callee: unknown): boolean {
         return false;
     }
     const property = callee.property;
-    return (
-        isNode(property) && property.type === 'Identifier' && OFF_BY_ONE_METHODS.has(property.name)
-    );
+    return property.type === 'Identifier' && OFF_BY_ONE_METHODS.has(property.name);
 }
 
 /**
@@ -453,7 +451,7 @@ interface FunctionCandidate {
     ev: number;
     eligibleSpanCount: number;
     /** The function's name when it has one (declaration `id` / method `key`). */
-    functionName?: string;
+    functionName: string | undefined;
 }
 
 /**
@@ -558,7 +556,7 @@ function candidatesForFile(
             semanticRichness,
             ev: risk * semanticRichness,
             eligibleSpanCount: score.eligibleSpanCount,
-            ...(functionName === undefined ? {} : { functionName }),
+            functionName,
         });
     }
 

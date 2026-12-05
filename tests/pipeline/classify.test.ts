@@ -78,6 +78,12 @@ const TABLE: Row[] = [
     ['a?.b', 'a.b ?? 0', 'LlmNullish'],
     ['a?.b.c', 'a.b?.c', 'LlmNullish'],
     ['f?.()', 'f()', 'LlmNullish'],
+    // A Member↔OptionalMember / Call↔OptionalCall pair with equal optional counts: only the
+    // pair rule names it, whichever side is the optional one.
+    ['(a?.b).c', 'a?.b.c', 'LlmNullish'],
+    ['a?.b.c', '(a?.b).c', 'LlmNullish'],
+    ['(a?.b)()', 'a?.b()', 'LlmNullish'],
+    ['a?.b()', '(a?.b)()', 'LlmNullish'],
     ['x', '(x ?? y)', 'LlmNullish'],
     ['a ?? b', 'b ?? a', 'LlmNullish'],
     ['x', 'x ?? (y && z)', 'LlmNullish'],

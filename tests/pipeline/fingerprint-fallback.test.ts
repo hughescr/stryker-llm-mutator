@@ -50,6 +50,7 @@ describe('fallback text: comments', () => {
         ['a block comment holding a newline becomes a newline', 'a/*\n*/b', 'a\nb'],
         ['a newline later in a block comment counts', 'x/* a\nb */y', 'x\ny'],
         ['only the comment body is searched for a newline', 'x/* b */y', 'x y'],
+        ['a newline after a closed block comment is not in it', 'x/* b */y\nz', 'x y\nz'],
         ['an unterminated block comment runs to the end', 'a /* b', 'a'],
         ['an unterminated block comment holding a newline', 'a /* b\nc', 'a'],
         ['"/*/" does not close its own comment', 'a/*/ x */y', 'a y'],
@@ -68,6 +69,7 @@ describe('fallback text: strings', () => {
         ['an escaped backslash does not escape the quote', 'x = "a\\\\" // c', 'x = "a\\\\"'],
         ['a comment may follow the closing quote directly', 'x = "a"//c', 'x = "a"'],
         ['an unterminated string ends at the line end', "x = 'abc // c\nz", "x = 'abc // c\nz"],
+        ['code after an unterminated string is code again', "x = 'abc\ny // c", "x = 'abc\ny"],
     ])('%s', (_name, body, expected) => {
         expectBodyKeyedBy(body, expected);
     });
@@ -141,6 +143,11 @@ describe('fallback text: template literals', () => {
             'braces inside a substitution do not end it',
             'x = `a${ {k: 1}.k }b//c` // d',
             'x = `a${ {k: 1}.k }b//c`',
+        ],
+        [
+            'code after the braces inside a substitution is still code',
+            'x = `a${ {k: 1}.k /* c */ + 1}b` // d',
+            'x = `a${ {k: 1}.k + 1}b`',
         ],
         ['a closing brace outside a substitution is plain code', 'x = {a: 1} // c', 'x = {a: 1}'],
         ['a template inside an object literal', 'x = {a: `${b}//c`} // d', 'x = {a: `${b}//c`}'],

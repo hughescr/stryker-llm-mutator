@@ -470,11 +470,10 @@ function scanComment(
     }
     if (next === '*') {
         const close = text.indexOf('*/', start + 2);
-        const bodyEnd = close === -1 ? text.length : close;
-        return {
-            end: close === -1 ? text.length : close + 2,
-            replacement: LINE_TERMINATOR.test(text.slice(start + 2, bodyEnd)) ? '\n' : ' ',
-        };
+        const end = close === -1 ? text.length : close + 2;
+        // The `/*` and `*/` delimiters hold no line terminator, so testing the whole comment
+        // text equals testing its body.
+        return { end, replacement: LINE_TERMINATOR.test(text.slice(start, end)) ? '\n' : ' ' };
     }
     return undefined;
 }
